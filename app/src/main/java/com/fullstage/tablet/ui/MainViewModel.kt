@@ -124,6 +124,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveAndLaunchApp(profile: AppProfile) {
+        viewModelScope.launch {
+            repository.saveProfile(profile)
+            forceController.prepareAndRelaunch(profile) {
+                launchApp(profile.packageName)
+            }
+        }
+    }
+
     fun launchApp(packageName: String) {
         val intent = app.packageManager.getLaunchIntentForPackage(packageName) ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

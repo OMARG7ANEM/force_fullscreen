@@ -132,6 +132,7 @@ class ForceController(
             } else {
                 pausedPackages.add(pkg)
                 overlayEngine.clear()
+                shizukuEngine.restoreLetterboxSetting()
                 shizukuEngine.restoreDensity()
                 _session.value = _session.value.copy(
                     isPausedForCurrentApp = true,
@@ -174,6 +175,7 @@ class ForceController(
 
         if (isPaused) {
             overlayEngine.clear()
+            shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
             _session.value = ActiveSessionState(
                 activePackage = profile.packageName,
@@ -206,10 +208,16 @@ class ForceController(
             if (profile.forceResizable) {
                 shizukuEngine.setForceResizable(true)
             }
+            if (profile.aspectRatioMode != AspectRatioMode.UNSET) {
+                shizukuEngine.disableLetterboxForSession()
+            } else {
+                shizukuEngine.restoreLetterboxSetting()
+            }
             val (target, base) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
             appliedDpi = target
             baseDpi = base
         } else {
+            shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
         }
 
@@ -251,10 +259,32 @@ class ForceController(
         scope.launch {
             overlayEngine.clear()
             floatingOverlay.hide()
+            shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
             _session.value = ActiveSessionState(
                 baseDpi = shizukuEngine.getCachedBaseDpi()
             )
+        }
+    }
+
+    /**
+     * Applies overrides, force-stops the target app (so Android's `am compat` flags take
+     * effect on a clean launch), and invokes [onReadyToLaunch].
+     */
+    fun prepareAndRelaunch(profile: AppProfile, onReadyToLaunch: () -> Unit) {
+        scope.launch {
+            if (shizukuEngine.isReady() && profile.forceMode != ForceMode.OVERLAY_ONLY) {
+                shizukuEngine.applyAspectRatio(profile.packageName, profile.aspectRatioMode)
+                if (profile.forceResizable) {
+                    shizukuEngine.setForceResizable(true)
+                }
+                if (profile.aspectRatioMode != AspectRatioMode.UNSET) {
+                    shizukuEngine.disableLetterboxForSession()
+                }
+                shizukuEngine.forceStopApp(profile.packageName)
+                delay(200L)
+            }
+            onReadyToLaunch()
         }
     }
 

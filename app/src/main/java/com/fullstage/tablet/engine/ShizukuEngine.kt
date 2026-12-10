@@ -47,6 +47,9 @@ class ShizukuEngine(private val context: Context) {
     private var hasAppliedDpiOverride: Boolean = false
     private var lastAppliedDpi: Int? = null
 
+    private var originalIgnoreOrientationRequest: Boolean? = null
+    private var hasChangedIgnoreOrientationRequest: Boolean = false
+
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShellService::class.java.name)
@@ -202,21 +205,77 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Applies Android 14+ per-app aspect ratio override (native system fullscreen).
-     * Safe no-op on Android 12/13 or if OEM doesn't expose the subcommand.
+     * Applies real Android 13–16 per-app compatibility overrides via `am compat` so
+     * portrait-locked and non-resizable apps can expand edge-to-edge in landscape.
      */
     suspend fun applyAspectRatio(packageName: String, mode: AspectRatioMode): Boolean {
         if (!SAFE_PKG_REGEX.matches(packageName)) return false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         if (!isReady()) return false
 
-        val cmd = "wm set-user-aspect-ratio $packageName ${mode.wmArg}"
-        val res = exec(cmd)
-        if (res.isSuccess) return true
+        return if (mode == AspectRatioMode.UNSET) {
+            exec("am compat reset FORCE_RESIZE_APP $packageName")
+            exec("am compat reset OVERRIDE_ANY_ORIENTATION $packageName")
+            exec("am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName")
+            true
+        } else {
+            val r1 = exec("am compat enable FORCE_RESIZE_APP $packageName").isSuccess
+            val r2 = exec("am compat enable OVERRIDE_ANY_ORIENTATION $packageName").isSuccess
+            exec("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
+            r1 || r2
+        }
+    }
 
-        // Fallback syntax used on some Android 14/15 builds
-        val fallbackCmd = "cmd window set-user-aspect-ratio $packageName ${mode.wmArg}"
-        return exec(fallbackCmd).isSuccess
+    /**
+     * Disables Android/HyperOS tablet letterboxing (`ignoreOrientationRequest`) while a
+     * forced app is in the foreground so portrait-locked apps expand edge-to-edge instead
+     * of sitting in a vertical pillarbox with blurred sidebars.
+     * Remembers the tablet's original value so it is cleanly restored when leaving the app.
+     */
+    suspend fun disableLetterboxForSession(): Boolean {
+        if (!isReady()) return false
+        return mutex.withLock {
+            if (originalIgnoreOrientationRequest == null) {
+                val currentOut = exec("wm get-ignore-orientation-request -d 0").getOrNull().orEmpty()
+                originalIgnoreOrientationRequest = when {
+                    currentOut.contains("true", ignoreCase = true) -> true
+                    currentOut.contains("false", ignoreCase = true) -> false
+                    else -> true // Default on modern tablets (HyperOS, OneUI, Pixel Tablet)
+                }
+            }
+            if (hasChangedIgnoreOrientationRequest) return@withLock true
+            val ok = exec("wm set-ignore-orientation-request -d 0 false").isSuccess
+            if (ok) {
+                hasChangedIgnoreOrientationRequest = true
+            }
+            ok
+        }
+    }
+
+    /**
+     * Restores the tablet's original `ignoreOrientationRequest` setting.
+     */
+    suspend fun restoreLetterboxSetting() {
+        if (!hasChangedIgnoreOrientationRequest) return
+        if (!isReady()) {
+            hasChangedIgnoreOrientationRequest = false
+            return
+        }
+        mutex.withLock {
+            if (!hasChangedIgnoreOrientationRequest) return@withLock
+            val restoreVal = if (originalIgnoreOrientationRequest != false) "true" else "false"
+            exec("wm set-ignore-orientation-request -d 0 $restoreVal")
+            hasChangedIgnoreOrientationRequest = false
+        }
+    }
+
+    /**
+     * Force-stops an app so freshly applied `am compat` fullscreen overrides take effect
+     * immediately on relaunch.
+     */
+    suspend fun forceStopApp(packageName: String): Boolean {
+        if (!SAFE_PKG_REGEX.matches(packageName)) return false
+        if (!isReady()) return false
+        return exec("am force-stop $packageName").isSuccess
     }
 
     /**

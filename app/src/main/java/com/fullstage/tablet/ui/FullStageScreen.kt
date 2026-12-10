@@ -255,9 +255,8 @@ fun FullStageScreen(
                 editingApp = null
             },
             onLaunchTest = { updated ->
-                viewModel.saveProfile(updated)
                 editingApp = null
-                viewModel.launchApp(target.packageName)
+                viewModel.saveAndLaunchApp(updated)
             }
         )
     }

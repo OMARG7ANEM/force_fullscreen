@@ -11,4 +11,16 @@ interface IShellService {
      * Returns stdout + stderr combined, prefixed with "OK:" or "ERR:<exitCode>:".
      */
     String exec(String command) = 1;
+
+    /**
+     * Calls Android 14+ IPackageManager.setUserMinAspectRatio(packageName, userId, aspectRatio)
+     * directly with shell UID 2000 (INSTALL_PACKAGES).
+     * aspectRatio values: 0=UNSET, 3=4:3, 4=16:9, 6=FULLSCREEN.
+     */
+    String setUserMinAspectRatio(String packageName, int aspectRatio) = 2;
+
+    /**
+     * Reads current Android 14+ user min aspect ratio for packageName (-1 if unsupported).
+     */
+    int getUserMinAspectRatio(String packageName) = 3;
 }

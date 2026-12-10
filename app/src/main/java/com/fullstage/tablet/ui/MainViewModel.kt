@@ -124,6 +124,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun runDiagnostics(packageName: String): String {
+        return forceController.runDiagnostics(packageName)
+    }
+
     fun saveAndLaunchApp(profile: AppProfile) {
         viewModelScope.launch {
             repository.saveProfile(profile)

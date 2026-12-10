@@ -7,9 +7,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    name: Assemble Debug APK
+    name: Assemble Signed APK
     runs-on: ubuntu-latest
 
     steps:
@@ -27,13 +30,40 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build APK
+        run: |
+          gradle assembleDebug \
+            -PversionCode=${{ github.run_number }} \
+            -PversionName=1.1.${{ github.run_number }} \
+            --stacktrace
+
+      - name: Verify APK signature and prepare direct APK file
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK_PATH"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose "$APK_PATH"
+          cp "$APK_PATH" FullStage-latest.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FullStage-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: FullStage-apk
+          path: FullStage-latest.apk
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish direct APK to GitHub Releases (no ZIP needed)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest FullStage-latest.apk --clobber
+          else
+            gh release create latest FullStage-latest.apk \
+              --title "FullStage Latest Build" \
+              --notes "Direct APK download (no ZIP extraction required). Auto-updated on push."
+          fi

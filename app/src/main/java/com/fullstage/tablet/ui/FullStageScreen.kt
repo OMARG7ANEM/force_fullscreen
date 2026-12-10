@@ -257,6 +257,9 @@ fun FullStageScreen(
             onLaunchTest = { updated ->
                 editingApp = null
                 viewModel.saveAndLaunchApp(updated)
+            },
+            onRunDiagnostics = { pkg ->
+                viewModel.runDiagnostics(pkg)
             }
         )
     }
@@ -442,7 +445,9 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        "${profile.forceMode.label} • ${profile.orientationMode.label} • ${profile.dpiScalePercent}% DPI"
+                        val dpiLabel = if (profile.dpiScalePercent == 100) "Native 120Hz" else "${profile.dpiScalePercent}% DPI"
+                        val hyperOsTag = if (profile.disableTabletLetterbox) " • HyperOS Fix" else ""
+                        "${profile.aspectRatioMode.label} • $dpiLabel$hyperOsTag"
                     } else {
                         appInfo.packageName
                     },

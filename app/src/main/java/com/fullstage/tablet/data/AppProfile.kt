@@ -6,12 +6,12 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ForceMode(val label: String, val description: String) {
     AUTO_HYBRID(
-        label = "Auto Hybrid",
-        description = "Uses Shizuku native fullscreen + DPI scaling when available, with overlay orientation support."
+        label = "Zero-Lag Native (Auto)",
+        description = "Uses Android's native Shizuku fullscreen with ZERO overlays (full 120Hz/144Hz smoothness). Falls back to overlay only if Shizuku is disconnected."
     ),
     SHIZUKU_NATIVE(
         label = "Shizuku Native Only",
-        description = "Uses Android's native aspect ratio & DPI APIs via Shizuku without an orientation overlay."
+        description = "Applies persistent system fullscreen & orientation overrides via Shizuku with zero runtime overlays."
     ),
     OVERLAY_ONLY(
         label = "Overlay Only",
@@ -31,11 +31,11 @@ enum class OrientationMode(
 }
 
 @Serializable
-enum class AspectRatioMode(val label: String, val wmArg: String) {
-    FULLSCREEN("Full Screen", "fullscreen"),
-    RATIO_16_9("16:9 Wide", "16:9"),
-    RATIO_4_3("4:3 Classic", "4:3"),
-    UNSET("System Default", "unset")
+enum class AspectRatioMode(val label: String, val androidApiValue: Int) {
+    FULLSCREEN("Full Screen", 6),
+    RATIO_16_9("16:9 Wide", 4),
+    RATIO_4_3("4:3 Classic", 3),
+    UNSET("System Default", 0)
 }
 
 @Serializable
@@ -46,20 +46,29 @@ data class AppProfile(
     val orientationMode: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
     /**
      * Percentage of the tablet's base DPI (65..115).
-     * Values below 100% scale UI down proportionally so tall portrait layouts fit
-     * cleanly in landscape without buttons overlapping or getting cut off.
+     * Default 100% = untouched (zero wm density transitions = zero lag).
+     * Lower to 80%-90% only for apps whose buttons clip vertically in landscape.
      */
-    val dpiScalePercent: Int = 90,
+    val dpiScalePercent: Int = 100,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FULLSCREEN,
     val forceResizable: Boolean = true,
-    val showFloatingToggle: Boolean = true
+    /**
+     * Optional HyperOS/MIUI fallback: temporarily sets `wm set-ignore-orientation-request -d 0 false`
+     * with an orientation overlay for stubborn apps that stay pillarboxed even after native overrides.
+     */
+    val disableTabletLetterbox: Boolean = false,
+    /**
+     * Off by default to keep 120Hz/144Hz hardware scanout untouched.
+     * Turn on temporarily while dialing in DPI for a specific app.
+     */
+    val showFloatingToggle: Boolean = false
 )
 
 @Serializable
 data class GlobalSettings(
     val masterEnabled: Boolean = true,
-    val defaultDpiScalePercent: Int = 90,
-    val restoreDelayMs: Long = 350L,
+    val defaultDpiScalePercent: Int = 100,
+    val restoreDelayMs: Long = 450L,
     val floatingBubbleEnabled: Boolean = true
 )
 

@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.fullstage.tablet.BuildConfig
@@ -22,10 +21,11 @@ import rikka.shizuku.Shizuku
 import kotlin.math.roundToInt
 
 /**
- * Manages privileged (no-root) windowing overrides via Shizuku:
- * 1. Android 14+ per-app aspect ratio overrides (`wm set-user-aspect-ratio`)
- * 2. Force resizable activities toggle (with original value restoration)
- * 3. Safe per-app DPI scaling (`wm density`) with guaranteed restoration to the tablet's base DPI
+ * Zero-lag privileged (no-root) windowing engine via Shizuku:
+ * 1. Direct Android 14+ IPackageManager.setUserMinAspectRatio() (native WMS fullscreen, 0 overlays)
+ * 2. Batched Android 13–16 `am compat` per-app overrides (applied ONCE on save, never polled)
+ * 3. Optional per-app DPI scaling (`wm density`) — untouched when 100% for zero frame drops
+ * 4. Optional tablet letterbox toggle (`wm set-ignore-orientation-request`) for stubborn HyperOS apps
  */
 class ShizukuEngine(private val context: Context) {
 
@@ -179,8 +179,91 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Reads and caches the tablet's baseline density before applying any overrides.
+     * Persists ALL native fullscreen overrides for [packageName] in one shot:
+     * 1. Direct IPackageManager.setUserMinAspectRatio(pkg, userId, aspectRatio)
+     * 2. Single batched `am compat` command for:
+     *    - FORCE_RESIZE_APP
+     *    - OVERRIDE_ANY_ORIENTATION
+     *    - OVERRIDE_ANY_ORIENTATION_TO_USER (key for large-screen landscape fullscreen!)
+     *    - OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION (blocks programmatic portrait locks!)
+     *    - OVERRIDE_MIN_ASPECT_RATIO (disabled so narrow phone aspect boxes are removed)
+     *    - OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP
+     *
+     * Applied ONCE when saved/toggled — zero background runtime cost while using the app.
      */
+    suspend fun applyPersistentFullscreenOverrides(
+        packageName: String,
+        mode: AspectRatioMode,
+        forceResizable: Boolean
+    ): String = withContext(Dispatchers.IO) {
+        if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
+        val svc = shellService ?: return@withContext "Shizuku not connected"
+
+        val report = StringBuilder()
+
+        // 1. Official Android 14+ per-app aspect ratio via IPackageManager binder
+        val apiResult = runCatching {
+            svc.setUserMinAspectRatio(packageName, mode.androidApiValue)
+        }.getOrElse { "ERR:${it.message}" }
+        report.appendLine("IPackageManager.setUserMinAspectRatio(${mode.androidApiValue}): $apiResult")
+
+        // 2. Single batched shell command for am compat + global force_resizable_activities
+        val batchCmd = if (mode == AspectRatioMode.UNSET) {
+            listOf(
+                "am compat reset FORCE_RESIZE_APP $packageName",
+                "am compat reset OVERRIDE_ANY_ORIENTATION $packageName",
+                "am compat reset OVERRIDE_ANY_ORIENTATION_TO_USER $packageName",
+                "am compat reset OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName",
+                "am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName",
+                "am compat reset OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName"
+            ).joinToString("; ")
+        } else {
+            buildList {
+                if (forceResizable) {
+                    add("settings put global force_resizable_activities 1")
+                    add("am compat enable FORCE_RESIZE_APP $packageName")
+                }
+                add("am compat enable OVERRIDE_ANY_ORIENTATION $packageName")
+                add("am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER $packageName")
+                add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName")
+                add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
+                add("am compat enable OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName")
+            }.joinToString("; ")
+        }
+
+        val compatRes = exec(batchCmd)
+        report.appendLine("am compat batch: ${compatRes.getOrElse { it.message }}")
+        report.toString().trim()
+    }
+
+    /**
+     * Collects diagnostic info for [packageName] so the user can see exact device/HyperOS
+     * override states if an OEM ROM restricts a specific app.
+     */
+    suspend fun runDiagnostics(packageName: String): String = withContext(Dispatchers.IO) {
+        if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
+        val svc = shellService ?: return@withContext "Shizuku not connected"
+
+        val ratio = runCatching { svc.getUserMinAspectRatio(packageName) }.getOrDefault(-1)
+        val ignoreOri = exec("wm get-ignore-orientation-request -d 0").getOrElse { it.message ?: "err" }
+        val resizable = exec("settings get global force_resizable_activities").getOrElse { "err" }
+        val density = exec("wm density").getOrElse { "err" }
+        val oemServices = exec("service list | grep -iE 'compat|embed|magic|aspect|miui.*win' | head -n 12")
+            .getOrElse { "none" }
+
+        buildString {
+            appendLine("Package: $packageName")
+            appendLine("UserMinAspectRatio API: $ratio (6=FULLSCREEN, 0=UNSET, -1=N/A)")
+            appendLine("ignoreOrientationRequest: ${ignoreOri.ifBlank { "empty" }}")
+            appendLine("force_resizable_activities: ${resizable.ifBlank { "empty" }}")
+            appendLine("Display density: ${density.replace("\n", " | ")}")
+            if (oemServices.isNotBlank()) {
+                appendLine("OEM Window Services:")
+                appendLine(oemServices)
+            }
+        }.trim()
+    }
+
     suspend fun ensureBaseDensityCached(): Int? = mutex.withLock {
         if (basePhysicalDpi != null) {
             return@withLock originalOverrideDpi ?: basePhysicalDpi
@@ -191,9 +274,6 @@ class ShizukuEngine(private val context: Context) {
     }
 
     private fun parseDensityOutput(output: String) {
-        // Typical `wm density` output:
-        // Physical density: 320
-        // Override density: 280   (optional)
         val physRegex = Regex("Physical density:\\s*(\\d+)")
         val overRegex = Regex("Override density:\\s*(\\d+)")
         physRegex.find(output)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
@@ -204,33 +284,6 @@ class ShizukuEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Applies real Android 13–16 per-app compatibility overrides via `am compat` so
-     * portrait-locked and non-resizable apps can expand edge-to-edge in landscape.
-     */
-    suspend fun applyAspectRatio(packageName: String, mode: AspectRatioMode): Boolean {
-        if (!SAFE_PKG_REGEX.matches(packageName)) return false
-        if (!isReady()) return false
-
-        return if (mode == AspectRatioMode.UNSET) {
-            exec("am compat reset FORCE_RESIZE_APP $packageName")
-            exec("am compat reset OVERRIDE_ANY_ORIENTATION $packageName")
-            exec("am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName")
-            true
-        } else {
-            val r1 = exec("am compat enable FORCE_RESIZE_APP $packageName").isSuccess
-            val r2 = exec("am compat enable OVERRIDE_ANY_ORIENTATION $packageName").isSuccess
-            exec("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
-            r1 || r2
-        }
-    }
-
-    /**
-     * Disables Android/HyperOS tablet letterboxing (`ignoreOrientationRequest`) while a
-     * forced app is in the foreground so portrait-locked apps expand edge-to-edge instead
-     * of sitting in a vertical pillarbox with blurred sidebars.
-     * Remembers the tablet's original value so it is cleanly restored when leaving the app.
-     */
     suspend fun disableLetterboxForSession(): Boolean {
         if (!isReady()) return false
         return mutex.withLock {
@@ -239,7 +292,7 @@ class ShizukuEngine(private val context: Context) {
                 originalIgnoreOrientationRequest = when {
                     currentOut.contains("true", ignoreCase = true) -> true
                     currentOut.contains("false", ignoreCase = true) -> false
-                    else -> true // Default on modern tablets (HyperOS, OneUI, Pixel Tablet)
+                    else -> true
                 }
             }
             if (hasChangedIgnoreOrientationRequest) return@withLock true
@@ -251,9 +304,6 @@ class ShizukuEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Restores the tablet's original `ignoreOrientationRequest` setting.
-     */
     suspend fun restoreLetterboxSetting() {
         if (!hasChangedIgnoreOrientationRequest) return
         if (!isReady()) {
@@ -268,10 +318,6 @@ class ShizukuEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Force-stops an app so freshly applied `am compat` fullscreen overrides take effect
-     * immediately on relaunch.
-     */
     suspend fun forceStopApp(packageName: String): Boolean {
         if (!SAFE_PKG_REGEX.matches(packageName)) return false
         if (!isReady()) return false
@@ -279,30 +325,18 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Enables Android's global `force_resizable_activities` so legacy non-resizable
-     * apps can expand cleanly to fill the tablet display.
-     */
-    suspend fun setForceResizable(enabled: Boolean): Boolean {
-        if (!isReady()) return false
-        val value = if (enabled) "1" else "0"
-        return exec("settings put global force_resizable_activities $value").isSuccess
-    }
-
-    /**
-     * Applies a safe, proportional DPI scale (e.g., 85% = slightly more compact UI so
-     * buttons don't clip or overlap in landscape). Returns the applied DPI value.
+     * Applies per-app DPI scale ONLY when scalePercent != 100.
+     * When 100%, does nothing if no override is active (zero frame drop!).
      */
     suspend fun applyDpiScale(scalePercent: Int): Pair<Int?, Int?> {
+        if (scalePercent == 100) {
+            if (hasAppliedDpiOverride) restoreDensity()
+            return null to getCachedBaseDpi()
+        }
         if (!isReady()) return null to null
         val base = ensureBaseDensityCached() ?: return null to null
 
-        if (scalePercent == 100) {
-            restoreDensity()
-            return base to base
-        }
-
         val clampedPercent = scalePercent.coerceIn(65, 115)
-        // Round to nearest multiple of 4 for crisp dp->px scaling
         val rawTarget = (base * clampedPercent / 100.0).roundToInt()
         val targetDpi = ((rawTarget + 2) / 4 * 4).coerceIn(120, 640)
 
@@ -316,15 +350,11 @@ class ShizukuEngine(private val context: Context) {
                 lastAppliedDpi = targetDpi
                 targetDpi to base
             } else {
-                Log.w(TAG, "Failed to apply density $targetDpi: ${result.exceptionOrNull()?.message}")
                 null to base
             }
         }
     }
 
-    /**
-     * Restores the tablet's original density (either reset or the user's pre-existing override).
-     */
     suspend fun restoreDensity() {
         if (!hasAppliedDpiOverride) return
         if (!isReady()) {

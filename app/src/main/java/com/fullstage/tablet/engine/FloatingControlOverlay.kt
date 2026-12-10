@@ -110,12 +110,11 @@ class FloatingControlOverlay(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            elevation = dp(6).toFloat()
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.parseColor("#E6111827"))
-                setStroke(dp(1), Color.parseColor("#4D60A5FA"))
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.parseColor("#FF111827"))
+                setStroke(dp(1), Color.parseColor("#FF3B82F6"))
             }
         }
 

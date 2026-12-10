@@ -9,12 +9,15 @@ android {
     namespace = "com.fullstage.tablet"
     compileSdk = 35
 
+    val ciVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 2
+    val ciVersionName = (project.findProperty("versionName") as? String) ?: "1.1.$ciVersionCode"
+
     defaultConfig {
         applicationId = "com.fullstage.tablet"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,18 +25,28 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("fullstage-dev.p12")
+            storeType = "PKCS12"
+            storePassword = "fullstage"
+            keyAlias = "fullstage"
+            keyPassword = "fullstage"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

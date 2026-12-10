@@ -1,7 +1,6 @@
 package com.fullstage.tablet.engine
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 import com.fullstage.tablet.data.ActiveSessionState
 import com.fullstage.tablet.data.AppProfile
@@ -19,11 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Central orchestrator that coordinates:
- * - Foreground package changes (debounced to avoid flickering on dialogs/keyboards)
- * - Shizuku native aspect-ratio + force-resizable + per-app DPI scaling
- * - Standard overlay orientation forcing
- * - Floating quick-toggle pill & safe auto-restoration
+ * Zero-lag orchestrator:
+ * - Persistent Android 13–16 fullscreen overrides (`setUserMinAspectRatio` + `am compat`)
+ *   are applied ONCE when saved/toggled, NOT repeated on every foreground switch.
+ * - While using a forced app with default settings (100% DPI, no floating pill),
+ *   ZERO overlays and ZERO shell commands run at runtime -> full 120Hz/144Hz smoothness.
+ * - Optional per-app DPI, HyperOS letterbox override, or floating pill only run when
+ *   explicitly enabled for that app, and auto-restore cleanly on exit.
  */
 class ForceController(
     private val context: Context,
@@ -42,6 +43,7 @@ class ForceController(
 
     private var pendingTransitionJob: Job? = null
     private var currentForegroundPackage: String? = null
+    private var hasAnyRuntimeOverrideActive: Boolean = false
     private val pausedPackages = mutableSetOf<String>()
 
     private val floatingOverlay = FloatingControlOverlay(
@@ -50,9 +52,6 @@ class ForceController(
         onAdjustDpi = { delta -> adjustActiveAppDpi(delta) }
     )
 
-    /**
-     * Called by AppMonitorAccessibilityService whenever a real app window becomes foreground.
-     */
     fun onForegroundPackageChanged(packageName: String) {
         if (packageName == currentForegroundPackage) return
         currentForegroundPackage = packageName
@@ -63,44 +62,73 @@ class ForceController(
             val profile = repository.getProfile(packageName)
 
             if (!settings.masterEnabled || profile == null || !profile.enabled) {
-                // Slight debounce before restoring so transient system overlays don't flicker
-                delay(settings.restoreDelayMs)
-                if (currentForegroundPackage == packageName) {
-                    restoreNormalState()
+                if (hasAnyRuntimeOverrideActive) {
+                    delay(settings.restoreDelayMs)
+                    if (currentForegroundPackage == packageName) {
+                        restoreNormalState()
+                    }
                 }
                 return@launch
             }
 
-            applyProfile(profile)
+            applyRuntimeSession(profile)
         }
     }
 
     /**
-     * Called when the user saves a profile in the UI — immediately syncs Android 14+
-     * native aspect-ratio overrides via Shizuku so they take effect on next app launch.
+     * Persists native Android overrides ONCE when user toggles or edits a profile.
      */
     fun onProfileSaved(profile: AppProfile) {
         scope.launch {
             if (shizukuEngine.isReady()) {
-                if (profile.enabled && profile.forceMode != ForceMode.OVERLAY_ONLY) {
-                    shizukuEngine.applyAspectRatio(profile.packageName, profile.aspectRatioMode)
-                    if (profile.forceResizable) {
-                        shizukuEngine.setForceResizable(true)
-                    }
+                val targetMode = if (profile.enabled && profile.forceMode != ForceMode.OVERLAY_ONLY) {
+                    profile.aspectRatioMode
                 } else {
-                    shizukuEngine.applyAspectRatio(profile.packageName, AspectRatioMode.UNSET)
+                    AspectRatioMode.UNSET
                 }
+                val report = shizukuEngine.applyPersistentFullscreenOverrides(
+                    packageName = profile.packageName,
+                    mode = targetMode,
+                    forceResizable = profile.forceResizable
+                )
+                Log.d(TAG, "Saved persistent overrides for ${profile.packageName}:\n$report")
             }
 
-            // If this app is currently foreground, re-apply immediately
             if (currentForegroundPackage == profile.packageName) {
                 if (profile.enabled && repository.settings.value.masterEnabled) {
-                    applyProfile(profile)
+                    applyRuntimeSession(profile)
                 } else {
                     restoreNormalState()
                 }
             }
         }
+    }
+
+    /**
+     * Applies persistent overrides, force-stops the app so Android loads the new
+     * aspect-ratio & compat flags immediately, and invokes [onReadyToLaunch].
+     */
+    fun prepareAndRelaunch(profile: AppProfile, onReadyToLaunch: () -> Unit) {
+        scope.launch {
+            if (shizukuEngine.isReady() && profile.forceMode != ForceMode.OVERLAY_ONLY) {
+                shizukuEngine.applyPersistentFullscreenOverrides(
+                    packageName = profile.packageName,
+                    mode = profile.aspectRatioMode,
+                    forceResizable = profile.forceResizable
+                )
+                if (profile.disableTabletLetterbox) {
+                    shizukuEngine.disableLetterboxForSession()
+                    hasAnyRuntimeOverrideActive = true
+                }
+                shizukuEngine.forceStopApp(profile.packageName)
+                delay(180L)
+            }
+            onReadyToLaunch()
+        }
+    }
+
+    suspend fun runDiagnostics(packageName: String): String {
+        return shizukuEngine.runDiagnostics(packageName)
     }
 
     fun setMasterEnabled(enabled: Boolean) {
@@ -112,7 +140,7 @@ class ForceController(
                 val activePkg = currentForegroundPackage ?: return@launch
                 val profile = repository.getProfile(activePkg)
                 if (profile != null && profile.enabled) {
-                    applyProfile(profile)
+                    applyRuntimeSession(profile)
                 }
             }
         }
@@ -128,7 +156,7 @@ class ForceController(
             val profile = repository.getProfile(pkg) ?: return@launch
             if (pausedPackages.contains(pkg)) {
                 pausedPackages.remove(pkg)
-                applyProfile(profile)
+                applyRuntimeSession(profile)
             } else {
                 pausedPackages.add(pkg)
                 overlayEngine.clear()
@@ -146,6 +174,7 @@ class ForceController(
                         dpiScalePercent = profile.dpiScalePercent,
                         shizukuReady = shizukuEngine.isReady()
                     )
+                    hasAnyRuntimeOverrideActive = true
                 }
             }
         }
@@ -156,7 +185,7 @@ class ForceController(
         scope.launch {
             val updated = repository.adjustDpiScale(pkg, deltaPercent)
             if (!pausedPackages.contains(pkg)) {
-                applyProfile(updated)
+                applyRuntimeSession(updated)
             } else {
                 floatingOverlay.showOrUpdate(
                     isPaused = true,
@@ -167,7 +196,12 @@ class ForceController(
         }
     }
 
-    private suspend fun applyProfile(profile: AppProfile) {
+    /**
+     * Only activates runtime overlays / DPI / letterbox switches if this profile actually
+     * needs them. For pure Shizuku Native profiles at 100% DPI with no floating pill,
+     * this performs ZERO shell commands and adds ZERO overlays (native 120Hz speed).
+     */
+    private suspend fun applyRuntimeSession(profile: AppProfile) {
         val isPaused = pausedPackages.contains(profile.packageName)
         val settings = repository.settings.value
         val shizukuReady = shizukuEngine.isReady()
@@ -177,6 +211,18 @@ class ForceController(
             overlayEngine.clear()
             shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
+            val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
+            if (showPill) {
+                floatingOverlay.showOrUpdate(
+                    isPaused = true,
+                    dpiScalePercent = profile.dpiScalePercent,
+                    shizukuReady = shizukuReady
+                )
+                hasAnyRuntimeOverrideActive = true
+            } else {
+                floatingOverlay.hide()
+                hasAnyRuntimeOverrideActive = false
+            }
             _session.value = ActiveSessionState(
                 activePackage = profile.packageName,
                 activeAppName = appLabel,
@@ -184,49 +230,57 @@ class ForceController(
                 currentDpiScalePercent = profile.dpiScalePercent,
                 baseDpi = shizukuEngine.getCachedBaseDpi()
             )
-            if (profile.showFloatingToggle && settings.floatingBubbleEnabled) {
-                floatingOverlay.showOrUpdate(
-                    isPaused = true,
-                    dpiScalePercent = profile.dpiScalePercent,
-                    shizukuReady = shizukuReady
-                )
-            } else {
-                floatingOverlay.hide()
-            }
             return
         }
 
         val useShizuku = shizukuReady && profile.forceMode != ForceMode.OVERLAY_ONLY
-        val useOverlay = profile.forceMode == ForceMode.OVERLAY_ONLY ||
-            profile.forceMode == ForceMode.AUTO_HYBRID
+        // Only attach orientation overlay if:
+        // 1. User selected OVERLAY_ONLY, OR
+        // 2. Shizuku is NOT connected (AUTO_HYBRID fallback), OR
+        // 3. User explicitly enabled the HyperOS letterbox workaround for this app.
+        val needsOverlay = profile.forceMode == ForceMode.OVERLAY_ONLY ||
+            (profile.forceMode == ForceMode.AUTO_HYBRID && !shizukuReady) ||
+            (useShizuku && profile.disableTabletLetterbox)
+
+        val needsDpiChange = useShizuku && profile.dpiScalePercent != 100
+        val needsLetterboxChange = useShizuku && profile.disableTabletLetterbox
+        val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
 
         var appliedDpi: Int? = null
         var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
 
-        if (useShizuku) {
-            shizukuEngine.applyAspectRatio(profile.packageName, profile.aspectRatioMode)
-            if (profile.forceResizable) {
-                shizukuEngine.setForceResizable(true)
-            }
-            if (profile.aspectRatioMode != AspectRatioMode.UNSET) {
-                shizukuEngine.disableLetterboxForSession()
-            } else {
-                shizukuEngine.restoreLetterboxSetting()
-            }
+        if (needsLetterboxChange) {
+            shizukuEngine.disableLetterboxForSession()
+        } else {
+            shizukuEngine.restoreLetterboxSetting()
+        }
+
+        if (needsDpiChange) {
             val (target, base) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
             appliedDpi = target
             baseDpi = base
         } else {
-            shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
         }
 
-        val overlayApplied = if (useOverlay) {
+        val overlayApplied = if (needsOverlay) {
             overlayEngine.applyOrientation(profile.orientationMode)
         } else {
             overlayEngine.clear()
             false
         }
+
+        if (showPill) {
+            floatingOverlay.showOrUpdate(
+                isPaused = false,
+                dpiScalePercent = profile.dpiScalePercent,
+                shizukuReady = shizukuReady
+            )
+        } else {
+            floatingOverlay.hide()
+        }
+
+        hasAnyRuntimeOverrideActive = overlayApplied || needsDpiChange || needsLetterboxChange || showPill
 
         _session.value = ActiveSessionState(
             activePackage = profile.packageName,
@@ -238,53 +292,19 @@ class ForceController(
             baseDpi = baseDpi,
             currentDpiScalePercent = profile.dpiScalePercent
         )
-
-        if (profile.showFloatingToggle && settings.floatingBubbleEnabled) {
-            floatingOverlay.showOrUpdate(
-                isPaused = false,
-                dpiScalePercent = profile.dpiScalePercent,
-                shizukuReady = shizukuReady
-            )
-        } else {
-            floatingOverlay.hide()
-        }
-
-        Log.d(
-            TAG,
-            "Applied profile for ${profile.packageName}: shizuku=$useShizuku overlay=$overlayApplied dpi=$appliedDpi"
-        )
     }
 
     fun restoreNormalState() {
+        if (!hasAnyRuntimeOverrideActive && !overlayEngine.isActive()) return
         scope.launch {
             overlayEngine.clear()
             floatingOverlay.hide()
             shizukuEngine.restoreLetterboxSetting()
             shizukuEngine.restoreDensity()
+            hasAnyRuntimeOverrideActive = false
             _session.value = ActiveSessionState(
                 baseDpi = shizukuEngine.getCachedBaseDpi()
             )
-        }
-    }
-
-    /**
-     * Applies overrides, force-stops the target app (so Android's `am compat` flags take
-     * effect on a clean launch), and invokes [onReadyToLaunch].
-     */
-    fun prepareAndRelaunch(profile: AppProfile, onReadyToLaunch: () -> Unit) {
-        scope.launch {
-            if (shizukuEngine.isReady() && profile.forceMode != ForceMode.OVERLAY_ONLY) {
-                shizukuEngine.applyAspectRatio(profile.packageName, profile.aspectRatioMode)
-                if (profile.forceResizable) {
-                    shizukuEngine.setForceResizable(true)
-                }
-                if (profile.aspectRatioMode != AspectRatioMode.UNSET) {
-                    shizukuEngine.disableLetterboxForSession()
-                }
-                shizukuEngine.forceStopApp(profile.packageName)
-                delay(200L)
-            }
-            onReadyToLaunch()
         }
     }
 

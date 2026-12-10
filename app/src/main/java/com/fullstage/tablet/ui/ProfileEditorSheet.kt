@@ -246,11 +246,13 @@ fun ProfileEditorSheet(
             onDismissRequest = { diagnosticsText = null },
             title = { Text("Shizuku Diagnostics") },
             text = {
-                Text(
-                    text = report,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = report,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             },
             dismissButton = {
                 TextButton(

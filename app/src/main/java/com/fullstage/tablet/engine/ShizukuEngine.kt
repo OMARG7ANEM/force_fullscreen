@@ -244,22 +244,29 @@ class ShizukuEngine(private val context: Context) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
         val svc = shellService ?: return@withContext "Shizuku not connected"
 
+        val setRes = runCatching { svc.setUserMinAspectRatio(packageName, 6) }
+            .getOrElse { "EXC:${it.message}" }
         val ratio = runCatching { svc.getUserMinAspectRatio(packageName) }.getOrDefault(-1)
         val ignoreOri = exec("wm get-ignore-orientation-request -d 0").getOrElse { it.message ?: "err" }
-        val resizable = exec("settings get global force_resizable_activities").getOrElse { "err" }
-        val density = exec("wm density").getOrElse { "err" }
-        val oemServices = exec("service list | grep -iE 'compat|embed|magic|aspect|miui.*win' | head -n 12")
-            .getOrElse { "none" }
+        val miuiCmdHelp = exec("cmd miui_embedding_window help 2>&1 || cmd miui_embedding_window 2>&1")
+            .getOrElse { it.message ?: "err" }
+        val miuiMethods = runCatching { svc.inspectMiuiEmbeddingService() }
+            .getOrElse { "ERR:${it.message}" }
+        val miuiDump = exec("dumpsys miui_embedding_window | grep -iE '$packageName|fixedOri|ratio|compat|embedded' | head -n 15")
+            .getOrElse { "" }
 
         buildString {
             appendLine("Package: $packageName")
-            appendLine("UserMinAspectRatio API: $ratio (6=FULLSCREEN, 0=UNSET, -1=N/A)")
-            appendLine("ignoreOrientationRequest: ${ignoreOri.ifBlank { "empty" }}")
-            appendLine("force_resizable_activities: ${resizable.ifBlank { "empty" }}")
-            appendLine("Display density: ${density.replace("\n", " | ")}")
-            if (oemServices.isNotBlank()) {
-                appendLine("OEM Window Services:")
-                appendLine(oemServices)
+            appendLine("setUserMinAspectRatio(6): $setRes")
+            appendLine("getUserMinAspectRatio: $ratio")
+            appendLine("ignoreOri: ${ignoreOri.ifBlank { "empty" }}")
+            appendLine("--- cmd miui_embedding_window ---")
+            appendLine(miuiCmdHelp.take(700).ifBlank { "(empty)" })
+            appendLine("--- IMiuiEmbeddingWindow ---")
+            appendLine(miuiMethods.take(700))
+            if (miuiDump.isNotBlank()) {
+                appendLine("--- dumpsys miui_embedding_window ---")
+                appendLine(miuiDump.take(500))
             }
         }.trim()
     }

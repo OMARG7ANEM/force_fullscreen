@@ -12,9 +12,11 @@ import android.view.WindowManager
 import com.fullstage.tablet.data.OrientationMode
 
 /**
- * Standard (no-root, no-Shizuku) orientation forcing engine.
- * Attaches an invisible 0x0, non-touchable, non-focusable overlay window whose
- * LayoutParams.screenOrientation overrides portrait-locked foreground apps.
+ * Lightweight orientation-forcing overlay.
+ * Uses a 1x1 pixel, alpha=0.01f, non-drawing, non-touchable, non-focusable window at (0,0):
+ * - Non-zero 1x1 surface ensures Android 12–16 WindowManagerService (DisplayContent) actually
+ *   honors `screenOrientation` instead of skipping a 0x0 window.
+ * - 1x1 + alpha=0.01f never triggers Android 12+ untrusted-touch blocking and has zero GPU cost.
  */
 class OverlayEngine(private val context: Context) {
 
@@ -39,21 +41,27 @@ class OverlayEngine(private val context: Context) {
         mainHandler.post {
             try {
                 val params = WindowManager.LayoutParams(
-                    0,
-                    0,
+                    1,
+                    1,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
+                    x = 0
+                    y = 0
+                    alpha = 0.01f
                     screenOrientation = mode.activityInfoOrientation
                 }
 
                 val existing = overlayView
                 if (existing == null) {
-                    val view = View(context)
+                    val view = View(context).apply {
+                        setWillNotDraw(true)
+                    }
                     windowManager.addView(view, params)
                     overlayView = view
                     currentOrientation = mode

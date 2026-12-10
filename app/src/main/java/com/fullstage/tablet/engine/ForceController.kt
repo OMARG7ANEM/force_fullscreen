@@ -110,7 +110,21 @@ class ForceController(
      */
     fun prepareAndRelaunch(profile: AppProfile, onReadyToLaunch: () -> Unit) {
         scope.launch {
-            if (shizukuEngine.isReady() && profile.forceMode != ForceMode.OVERLAY_ONLY) {
+            val shizukuReady = shizukuEngine.isReady()
+            val needsOverlay = profile.forceMode == ForceMode.OVERLAY_ONLY ||
+                (profile.forceMode == ForceMode.AUTO_HYBRID && !shizukuReady) ||
+                (shizukuReady && profile.disableTabletLetterbox)
+
+            // 1. Lock landscape orientation overlay FIRST (before disabling tablet letterbox)
+            //    so the display stays in landscape instead of snapping to portrait!
+            if (needsOverlay) {
+                overlayEngine.applyOrientation(profile.orientationMode)
+                hasAnyRuntimeOverrideActive = true
+                delay(120L)
+            }
+
+            // 2. Apply native overrides + optional letterbox removal + clean app restart
+            if (shizukuReady && profile.forceMode != ForceMode.OVERLAY_ONLY) {
                 shizukuEngine.applyPersistentFullscreenOverrides(
                     packageName = profile.packageName,
                     mode = profile.aspectRatioMode,
@@ -120,9 +134,15 @@ class ForceController(
                     shizukuEngine.disableLetterboxForSession()
                     hasAnyRuntimeOverrideActive = true
                 }
+                if (profile.dpiScalePercent != 100) {
+                    shizukuEngine.applyDpiScale(profile.dpiScalePercent)
+                    hasAnyRuntimeOverrideActive = true
+                }
                 shizukuEngine.forceStopApp(profile.packageName)
                 delay(180L)
             }
+
+            currentForegroundPackage = profile.packageName
             onReadyToLaunch()
         }
     }

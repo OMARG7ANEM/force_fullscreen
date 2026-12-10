@@ -100,6 +100,32 @@ class ShellService : IShellService.Stub() {
         }
     }
 
+    @SuppressLint("PrivateApi")
+    override fun inspectMiuiEmbeddingService(): String {
+        return try {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val getService = smClass.getMethod("getService", String::class.java)
+            val binder = getService.invoke(null, "miui_embedding_window") as? IBinder
+                ?: return "miui_embedding_window binder=null"
+            val descriptor = binder.interfaceDescriptor ?: "unknown"
+            val stubClass = Class.forName("${descriptor}\$Stub")
+            val iface = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            val methods = iface?.javaClass?.declaredMethods
+                ?.filter { !it.name.startsWith("asBinder") && !it.name.contains("$") }
+                ?.map { m ->
+                    val params = m.parameterTypes.joinToString(",") { it.simpleName }
+                    "${m.name}($params)"
+                }
+                ?.sorted()
+                ?.take(25)
+                ?: emptyList()
+            "descriptor=$descriptor\n" + methods.joinToString("\n")
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            "ERR:${root.javaClass.simpleName}:${root.message}"
+        }
+    }
+
     override fun destroy() {
         exitProcess(0)
     }

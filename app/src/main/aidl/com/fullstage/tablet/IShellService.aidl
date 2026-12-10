@@ -23,4 +23,9 @@ interface IShellService {
      * Reads current Android 14+ user min aspect ratio for packageName (-1 if unsupported).
      */
     int getUserMinAspectRatio(String packageName) = 3;
+
+    /**
+     * Inspects Xiaomi HyperOS `miui_embedding_window` binder methods via reflection.
+     */
+    String inspectMiuiEmbeddingService() = 4;
 }

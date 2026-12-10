@@ -263,7 +263,16 @@ fun FullStageScreen(
     }
 
     if (showShizukuGuide) {
-        ShizukuGuideDialog(onDismiss = { showShizukuGuide = false })
+        ShizukuGuideDialog(
+            onDismiss = { showShizukuGuide = false },
+            onRetryConnect = {
+                viewModel.requestShizukuPermission()
+                showShizukuGuide = false
+            },
+            onOpenShizuku = {
+                viewModel.openShizukuApp()
+            }
+        )
     }
 }
 
@@ -461,19 +470,22 @@ private fun AppRowCard(
 }
 
 @Composable
-private fun ShizukuGuideDialog(onDismiss: () -> Unit) {
+private fun ShizukuGuideDialog(
+    onDismiss: () -> Unit,
+    onRetryConnect: () -> Unit,
+    onOpenShizuku: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("How to Enable Shizuku (No Root)") },
+        title = { Text("Connect to Shizuku (No Root)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Shizuku unlocks Android's official per-app fullscreen aspect ratio and safe per-app DPI scaling so portrait apps fill your tablet without clipping buttons."
                 )
-                Text("1. Install the free Shizuku app from Play Store or GitHub.")
-                Text("2. Enable Developer Options → Wireless Debugging on your tablet.")
-                Text("3. Open Shizuku → Pairing → Pair with Wireless Debugging, then tap Start.")
-                Text("4. Return to FullStage and tap 'Shizuku: Tap to Authorize'.")
+                Text("1. Open Shizuku and make sure it says 'Shizuku is running'.")
+                Text("2. Tap 'Retry / Authorize' below to grant FullStage permission.")
+                Text("3. You can also authorize FullStage manually inside Shizuku → Authorized applications.")
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     "Without Shizuku, FullStage still works in Standard Overlay mode for landscape forcing.",
@@ -482,9 +494,14 @@ private fun ShizukuGuideDialog(onDismiss: () -> Unit) {
                 )
             }
         },
+        dismissButton = {
+            TextButton(onClick = onOpenShizuku) {
+                Text("Open Shizuku")
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Got it")
+            TextButton(onClick = onRetryConnect) {
+                Text("Retry / Authorize")
             }
         }
     )

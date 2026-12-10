@@ -89,7 +89,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestShizukuPermission() {
+        shizukuEngine.refreshStatus()
         shizukuEngine.requestPermission()
+    }
+
+    fun openShizukuApp(): Boolean {
+        val intent = app.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        app.startActivity(intent)
+        return true
     }
 
     fun toggleAppEnabled(packageName: String, enabled: Boolean) {

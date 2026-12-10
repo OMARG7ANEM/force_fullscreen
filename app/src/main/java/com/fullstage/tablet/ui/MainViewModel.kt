@@ -1,0 +1,162 @@
+package com.fullstage.tablet.ui
+
+import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.fullstage.tablet.FullStageApp
+import com.fullstage.tablet.data.AppProfile
+import com.fullstage.tablet.service.AppMonitorAccessibilityService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class InstalledApp(
+    val packageName: String,
+    val label: String,
+    val icon: Bitmap?
+)
+
+data class PermissionState(
+    val overlayGranted: Boolean = false,
+    val accessibilityEnabled: Boolean = false
+)
+
+enum class AppFilterTab(val label: String) {
+    ALL("All Apps"),
+    ENABLED("Forced Only")
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as FullStageApp
+    val repository = app.repository
+    val shizukuEngine = app.shizukuEngine
+    val forceController = app.forceController
+
+    val profiles = repository.profiles
+    val settings = repository.settings
+    val shizukuStatus = shizukuEngine.status
+    val activeSession = forceController.session
+
+    private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
+    val installedApps: StateFlow<List<InstalledApp>> = _installedApps.asStateFlow()
+
+    private val _isLoadingApps = MutableStateFlow(true)
+    val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
+
+    private val _permissions = MutableStateFlow(PermissionState())
+    val permissions: StateFlow<PermissionState> = _permissions.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _filterTab = MutableStateFlow(AppFilterTab.ALL)
+    val filterTab: StateFlow<AppFilterTab> = _filterTab.asStateFlow()
+
+    init {
+        refreshSystemState()
+        loadInstalledApps()
+    }
+
+    fun refreshSystemState() {
+        shizukuEngine.refreshStatus()
+        _permissions.value = PermissionState(
+            overlayGranted = Settings.canDrawOverlays(app),
+            accessibilityEnabled = AppMonitorAccessibilityService.isEnabledInSettings(app)
+        )
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setFilterTab(tab: AppFilterTab) {
+        _filterTab.value = tab
+    }
+
+    fun setMasterEnabled(enabled: Boolean) {
+        forceController.setMasterEnabled(enabled)
+    }
+
+    fun requestShizukuPermission() {
+        shizukuEngine.requestPermission()
+    }
+
+    fun toggleAppEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = repository.getOrCreateDefaultProfile(packageName).copy(enabled = enabled)
+            repository.saveProfile(updated)
+            forceController.onProfileSaved(updated)
+        }
+    }
+
+    fun saveProfile(profile: AppProfile) {
+        viewModelScope.launch {
+            repository.saveProfile(profile)
+            forceController.onProfileSaved(profile)
+        }
+    }
+
+    fun resetProfile(packageName: String) {
+        viewModelScope.launch {
+            val defaultProfile = AppProfile(packageName = packageName, enabled = false)
+            repository.removeProfile(packageName)
+            forceController.onProfileSaved(defaultProfile)
+        }
+    }
+
+    fun launchApp(packageName: String) {
+        val intent = app.packageManager.getLaunchIntentForPackage(packageName) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        app.startActivity(intent)
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            _isLoadingApps.value = true
+            val loaded = withContext(Dispatchers.IO) {
+                val pm = app.packageManager
+                val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                @Suppress("DEPRECATION")
+                val resolved = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+
+                resolved
+                    .mapNotNull { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                        if (pkg == app.packageName) return@mapNotNull null
+                        val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
+                        val icon = runCatching { drawableToBitmap(info.loadIcon(pm)) }.getOrNull()
+                        InstalledApp(packageName = pkg, label = label, icon = icon)
+                    }
+                    .distinctBy { it.packageName }
+                    .sortedBy { it.label.lowercase() }
+            }
+            _installedApps.value = loaded
+            _isLoadingApps.value = false
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            return drawable.bitmap
+        }
+        val size = 96
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+}

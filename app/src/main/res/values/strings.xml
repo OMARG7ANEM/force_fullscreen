@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">FullStage</string>
+    <string name="tile_label">FullStage</string>
+    <string name="accessibility_service_label">FullStage App Monitor</string>
+    <string name="accessibility_service_description">Detects which app is currently in the foreground so FullStage can automatically apply and restore your per-app fullscreen, orientation, and DPI scale settings. FullStage never reads screen text or keystrokes.</string>
+</resources>

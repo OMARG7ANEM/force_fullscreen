@@ -6,36 +6,46 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ForceMode(val label: String, val description: String) {
     AUTO_HYBRID(
-        label = "Zero-Lag Shizuku (Auto)",
-        description = "Uses native Shizuku fullscreen strategies with ZERO overlays (full 120Hz smoothness). Falls back to overlay only if Shizuku is disconnected."
+        label = "HyperOS / Shizuku (Auto)",
+        description = "Uses Xiaomi HyperOS native fullscreen with ZERO overlays (full 120Hz/144Hz smoothness). Falls back to overlay only if Shizuku is disconnected."
     ),
     SHIZUKU_NATIVE(
         label = "Shizuku Only",
-        description = "Applies Shizuku strategies with zero runtime overlays."
+        description = "Applies persistent Shizuku fullscreen rules with zero runtime overlays."
     ),
     OVERLAY_ONLY(
         label = "Overlay Only",
-        description = "Standard mode using an orientation overlay (no Shizuku required)."
+        description = "Fallback mode using an orientation overlay (no Shizuku required)."
     )
 }
 
 @Serializable
-enum class FullscreenStrategy(val label: String, val description: String) {
-    FIXED_ROTATION(
-        label = "Fixed Landscape Lock",
-        description = "Locks rotation + disables tablet letterbox. NOTE: HyperOS force-reverts the letterbox setting, so this usually has no effect on Xiaomi tablets."
+enum class FullscreenStrategy(
+    val label: String,
+    val description: String,
+    val visibleInUi: Boolean = true
+) {
+    HYPEROS_NATIVE(
+        label = "HyperOS Native (120Hz)",
+        description = "Uses Xiaomi's native `miui_embedding_window` (`enable` + `set-fixedOri disable::true`) + Android 17 adaptive override. Zero overlays, full 120Hz smoothness."
+    ),
+    NATIVE_COMPAT(
+        label = "Android 17 Compat Only",
+        description = "Uses Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT` without modifying Xiaomi's `miui_embedding_window`."
     ),
     FREEFORM_FULLSCREEN(
         label = "Freeform Maximize",
-        description = "Launches the app in Freeform mode resized to full landscape screen bounds — bypasses HyperOS & AOSP letterboxing completely."
+        description = "Launches the app in Freeform mode resized to full landscape screen bounds."
     ),
     LETTERBOX_EXPAND(
         label = "Expand Letterbox",
-        description = "Widens Android's letterbox style via `cmd window set-letterbox-style` and resets on exit."
+        description = "Widens Android's letterbox style via `cmd window set-letterbox-style`.",
+        visibleInUi = false
     ),
-    NATIVE_COMPAT(
-        label = "Native Compat Only",
-        description = "Pure Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT` + `miui_embedding_window` flags (zero runtime changes)."
+    FIXED_ROTATION(
+        label = "Fixed Landscape Lock",
+        description = "Deprecated on HyperOS (automatically migrated to HyperOS Native).",
+        visibleInUi = false
     )
 }
 
@@ -63,7 +73,7 @@ data class AppProfile(
     val packageName: String,
     val enabled: Boolean = false,
     val forceMode: ForceMode = ForceMode.AUTO_HYBRID,
-    val strategy: FullscreenStrategy = FullscreenStrategy.FREEFORM_FULLSCREEN,
+    val strategy: FullscreenStrategy = FullscreenStrategy.HYPEROS_NATIVE,
     val orientationMode: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
     /**
      * Percentage of the tablet's base DPI (65..115).

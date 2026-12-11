@@ -5,7 +5,6 @@ import android.os.SystemClock
 import android.util.Log
 import com.fullstage.tablet.data.ActiveSessionState
 import com.fullstage.tablet.data.AppProfile
-import com.fullstage.tablet.data.AspectRatioMode
 import com.fullstage.tablet.data.ForceMode
 import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.ProfileRepository
@@ -20,8 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Zero-lag orchestrator supporting 4 native Android 13–17 / HyperOS fullscreen strategies
- * with guaranteed automatic restoration when leaving forced apps.
+ * Zero-lag orchestrator centered on Xiaomi HyperOS native fullscreen
+ * (`cmd miui_embedding_window enable` + `set-fixedOri disable::true`) and Android 16/17
+ * `UNIVERSAL_RESIZABLE_BY_DEFAULT`.
+ *
+ * When DPI is 100% and Floating Pill is OFF, ZERO overlays and ZERO shell commands run
+ * while using forced apps -> full native 120Hz/144Hz smoothness.
  */
 class ForceController(
     private val context: Context,
@@ -88,20 +91,27 @@ class ForceController(
         }
     }
 
+    /**
+     * Persists or reverts native HyperOS / Android 17 fullscreen rules ONCE when a profile
+     * is toggled or edited, and force-stops the app so the change applies on next launch.
+     */
     fun onProfileSaved(profile: AppProfile) {
         scope.launch {
             if (shizukuEngine.isReady()) {
-                val targetMode = if (profile.enabled && profile.forceMode != ForceMode.OVERLAY_ONLY) {
-                    profile.aspectRatioMode
-                } else {
-                    AspectRatioMode.UNSET
-                }
+                val masterOn = repository.settings.value.masterEnabled
+                val shouldEnable = masterOn && profile.enabled && profile.forceMode != ForceMode.OVERLAY_ONLY
+                val useHyperOs = profile.strategy == FullscreenStrategy.HYPEROS_NATIVE ||
+                    profile.strategy == FullscreenStrategy.FIXED_ROTATION ||
+                    profile.strategy == FullscreenStrategy.LETTERBOX_EXPAND
+
                 val report = shizukuEngine.applyPersistentFullscreenOverrides(
                     packageName = profile.packageName,
-                    mode = targetMode,
+                    enabled = shouldEnable,
+                    useHyperOsNative = useHyperOs,
                     forceResizable = profile.forceResizable
                 )
-                Log.d(TAG, "Saved persistent overrides for ${profile.packageName}: $report")
+                shizukuEngine.forceStopApp(profile.packageName)
+                Log.d(TAG, "Saved persistent overrides for ${profile.packageName}:\n$report")
             }
 
             if (currentForegroundPackage == profile.packageName) {
@@ -115,11 +125,9 @@ class ForceController(
     }
 
     /**
-     * Applies the chosen strategy, force-stops the app for a clean launch, and launches it
-     * (either directly in Maximized Freeform mode or via standard intent).
+     * Applies overrides, force-stops the app for a clean start, and launches it.
      */
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
-        // Prevent dismissing ProfileEditorSheet from triggering restoreNormalState() before the target app opens
         pendingLaunchPackage = profile.packageName
         launchGraceUntilMs = SystemClock.elapsedRealtime() + 3500L
         currentForegroundPackage = profile.packageName
@@ -129,9 +137,14 @@ class ForceController(
             val useShizuku = shizukuReady && profile.forceMode != ForceMode.OVERLAY_ONLY
 
             if (useShizuku) {
+                val useHyperOs = profile.strategy == FullscreenStrategy.HYPEROS_NATIVE ||
+                    profile.strategy == FullscreenStrategy.FIXED_ROTATION ||
+                    profile.strategy == FullscreenStrategy.LETTERBOX_EXPAND
+
                 shizukuEngine.applyPersistentFullscreenOverrides(
                     packageName = profile.packageName,
-                    mode = profile.aspectRatioMode,
+                    enabled = true,
+                    useHyperOsNative = useHyperOs,
                     forceResizable = profile.forceResizable
                 )
 
@@ -141,14 +154,6 @@ class ForceController(
                 }
 
                 when (profile.strategy) {
-                    FullscreenStrategy.FIXED_ROTATION -> {
-                        shizukuEngine.enableFixedLandscapeRotation()
-                        hasAnyRuntimeOverrideActive = true
-                        shizukuEngine.forceStopApp(profile.packageName)
-                        delay(180L)
-                        onStandardLaunch()
-                    }
-
                     FullscreenStrategy.FREEFORM_FULLSCREEN -> {
                         val launched = shizukuEngine.launchInMaximizedFreeform(profile.packageName)
                         if (!launched) {
@@ -156,17 +161,9 @@ class ForceController(
                         }
                     }
 
-                    FullscreenStrategy.LETTERBOX_EXPAND -> {
-                        shizukuEngine.enableExpandedLetterboxStyle()
-                        hasAnyRuntimeOverrideActive = true
+                    else -> {
                         shizukuEngine.forceStopApp(profile.packageName)
-                        delay(180L)
-                        onStandardLaunch()
-                    }
-
-                    FullscreenStrategy.NATIVE_COMPAT -> {
-                        shizukuEngine.forceStopApp(profile.packageName)
-                        delay(180L)
+                        delay(160L)
                         onStandardLaunch()
                     }
                 }
@@ -192,6 +189,23 @@ class ForceController(
     fun setMasterEnabled(enabled: Boolean) {
         scope.launch {
             repository.updateSettings { it.copy(masterEnabled = enabled) }
+
+            // Sync all enabled profiles with Xiaomi HyperOS / Android 17 persistent state
+            if (shizukuEngine.isReady()) {
+                val enabledProfiles = repository.profiles.value.values.filter {
+                    it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
+                }
+                for (profile in enabledProfiles) {
+                    val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                    shizukuEngine.applyPersistentFullscreenOverrides(
+                        packageName = profile.packageName,
+                        enabled = enabled,
+                        useHyperOsNative = useHyperOs,
+                        forceResizable = profile.forceResizable
+                    )
+                }
+            }
+
             if (!enabled) {
                 restoreNormalState()
             } else {
@@ -253,6 +267,10 @@ class ForceController(
         }
     }
 
+    /**
+     * Zero-overhead runtime handler: for HyperOS Native profiles at 100% DPI with no floating pill,
+     * this performs ZERO shell commands and attaches ZERO overlays (full 120Hz/144Hz smoothness).
+     */
     private suspend fun applyRuntimeSession(profile: AppProfile) {
         val isPaused = pausedPackages.contains(profile.packageName)
         val settings = repository.settings.value
@@ -293,24 +311,8 @@ class ForceController(
 
         var appliedDpi: Int? = null
         var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
-        var strategyActive = false
 
         if (useShizuku) {
-            when (profile.strategy) {
-                FullscreenStrategy.FIXED_ROTATION -> {
-                    shizukuEngine.enableFixedLandscapeRotation()
-                    strategyActive = true
-                }
-                FullscreenStrategy.LETTERBOX_EXPAND -> {
-                    shizukuEngine.enableExpandedLetterboxStyle()
-                    strategyActive = true
-                }
-                FullscreenStrategy.FREEFORM_FULLSCREEN,
-                FullscreenStrategy.NATIVE_COMPAT -> {
-                    // No global display lock needed at runtime
-                }
-            }
-
             if (needsDpiChange) {
                 val (target, base) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
                 appliedDpi = target
@@ -339,7 +341,7 @@ class ForceController(
             floatingOverlay.hide()
         }
 
-        hasAnyRuntimeOverrideActive = overlayApplied || needsDpiChange || strategyActive || showPill
+        hasAnyRuntimeOverrideActive = overlayApplied || needsDpiChange || showPill
 
         _session.value = ActiveSessionState(
             activePackage = profile.packageName,

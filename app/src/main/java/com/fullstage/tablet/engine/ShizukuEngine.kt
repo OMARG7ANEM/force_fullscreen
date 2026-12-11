@@ -77,6 +77,15 @@ class ShizukuEngine(private val context: Context) {
                 shellService = IShellService.Stub.asInterface(service)
                 _status.value = ShizukuStatus.READY
                 Log.i(TAG, "Shizuku ShellService connected")
+                // Safety cleanup on background thread: clear any leftover display rotation lock from older builds
+                val svc = shellService
+                Thread {
+                    runCatching {
+                        svc?.exec(
+                            "wm fixed-to-user-rotation -d 0 default 2>/dev/null; wm user-rotation -d 0 free 2>/dev/null"
+                        )
+                    }
+                }.start()
             }
         }
 
@@ -190,83 +199,65 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Persists native Android 13–17 & Xiaomi HyperOS overrides ONCE when saved/toggled.
+     * Applies or removes persistent native fullscreen rules for [packageName].
+     *
+     * On Xiaomi HyperOS tablets (HYPEROS_NATIVE):
+     *   - Enable: `cmd miui_embedding_window enable <pkg>` + `set-fixedOri <pkg> disable::true`
+     *             + Android 16/17 `am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT <pkg>`
+     *   - Disable: `cmd miui_embedding_window disable <pkg>` + `clear-fixedOri <pkg>`
+     *             + `am compat reset ...`
+     *
+     * Runs ONCE when toggled/saved — ZERO runtime overlays and full 120Hz/144Hz smoothness!
      */
     suspend fun applyPersistentFullscreenOverrides(
         packageName: String,
-        mode: AspectRatioMode,
+        enabled: Boolean,
+        useHyperOsNative: Boolean,
         forceResizable: Boolean
     ): String = withContext(Dispatchers.IO) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
         if (shellService == null) return@withContext "Shizuku not connected"
 
-        val batchCmd = if (mode == AspectRatioMode.UNSET) {
+        val batchCmd = if (!enabled) {
             listOf(
-                "am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName",
-                "am compat reset FORCE_RESIZE_APP $packageName",
-                "am compat reset OVERRIDE_ANY_ORIENTATION $packageName",
-                "am compat reset OVERRIDE_ANY_ORIENTATION_TO_USER $packageName",
-                "am compat reset OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName",
-                "am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName",
-                "am compat reset OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName",
-                "cmd miui_embedding_window clear-fixedOri $packageName 2>/dev/null || true"
+                "cmd miui_embedding_window disable $packageName 2>/dev/null || true",
+                "cmd miui_embedding_window clear-fixedOri $packageName 2>/dev/null || true",
+                "am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName 2>/dev/null || true",
+                "am compat reset FORCE_RESIZE_APP $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_ANY_ORIENTATION $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_ANY_ORIENTATION_TO_USER $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_SANDBOX_VIEW_BOUNDS_APIS $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName 2>/dev/null || true",
+                "am compat reset OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName 2>/dev/null || true"
             ).joinToString("; ")
         } else {
-            val miuiScale = when (mode) {
-                AspectRatioMode.FULLSCREEN -> 0
-                AspectRatioMode.RATIO_16_9 -> 1
-                AspectRatioMode.RATIO_4_3 -> 2
-                AspectRatioMode.UNSET -> 0
-            }
             buildList {
-                add("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName")
+                if (useHyperOsNative) {
+                    // Verified Xiaomi HyperOS native fullscreen (zero overlay, 120Hz)
+                    add("cmd miui_embedding_window enable $packageName")
+                    add("cmd miui_embedding_window set-fixedOri $packageName disable::true")
+                }
+                add("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName 2>/dev/null || true")
                 if (forceResizable) {
                     add("settings put global force_resizable_activities 1")
-                    add("settings put global enable_freeform_support 1")
-                    add("am compat enable FORCE_RESIZE_APP $packageName")
+                    add("am compat enable FORCE_RESIZE_APP $packageName 2>/dev/null || true")
                 }
-                add("am compat enable OVERRIDE_ANY_ORIENTATION $packageName")
-                add("am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER $packageName")
-                add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName")
-                add("am compat enable OVERRIDE_SANDBOX_VIEW_BOUNDS_APIS $packageName")
-                add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
-                add("am compat enable OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName")
-                add("cmd miui_embedding_window disable-system-override $packageName 2>/dev/null || true")
-                add("cmd miui_embedding_window disable $packageName 2>/dev/null || true")
-                add("cmd miui_embedding_window set-scale $packageName $miuiScale 2>/dev/null || true")
+                add("am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER $packageName 2>/dev/null || true")
+                add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName 2>/dev/null || true")
+                add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName 2>/dev/null || true")
             }.joinToString("; ")
         }
 
-        val res = exec(batchCmd)
-        "Persistent batch: ${res.getOrElse { it.message }}"
-    }
-
-    /**
-     * Strategy 1 (FIXED_ROTATION):
-     * Locks display 0 directly in WindowManagerService to the current landscape rotation
-     * (zero overlay needed!) AND turns off `ignoreOrientationRequest` so HyperOS/Android
-     * stops pillarboxing the app while preventing the app from rotating the display to portrait.
-     */
-    suspend fun enableFixedLandscapeRotation(): Boolean {
-        if (!isReady()) return false
-        return mutex.withLock {
-            cacheIgnoreOrientationDefault()
-            val landscapeRot = detectLandscapeRotationValue()
-            val r1 = exec("wm user-rotation -d 0 lock $landscapeRot 2>&1")
-            val r2 = exec("wm fixed-to-user-rotation -d 0 enabled 2>&1")
-            val r3 = exec("wm set-ignore-orientation-request -d 0 false 2>&1")
-            val verify = exec("wm fixed-to-user-rotation -d 0 2>&1; wm get-ignore-orientation-request -d 0 2>&1")
-            lastExecutionLog = buildString {
-                appendLine("[Fixed Landscape Lock rot=$landscapeRot]")
-                appendLine("user-rotation: ${r1.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
-                appendLine("fixed-to-user-rotation: ${r2.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
-                appendLine("ignore-ori=false: ${r3.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
-                appendLine("verify: ${verify.getOrElse { it.message ?: "err" }}")
-            }.trim()
-            hasLockedFixedRotation = true
-            hasChangedIgnoreOrientationRequest = true
-            r1.isSuccess || r2.isSuccess
-        }
+        val res = exec("$batchCmd 2>&1")
+        val state = exec("cmd miui_embedding_window list $packageName 2>&1").getOrElse { "" }
+        val summary = buildString {
+            appendLine("[${if (enabled) "ENABLE" else "DISABLE"} $packageName]")
+            appendLine("result: ${res.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+            if (state.isNotBlank()) appendLine("miui state: $state")
+        }.trim()
+        lastExecutionLog = summary
+        summary
     }
 
     /**

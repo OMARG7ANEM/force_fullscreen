@@ -104,13 +104,13 @@ fun ProfileEditorSheet(
 
             HorizontalDivider()
 
-            // Fullscreen Strategy (the 4 real Android 17 / HyperOS engines)
-            SectionHeader("Fullscreen Strategy (Zero Overlay • 120Hz)", draft.strategy.description)
+            // Fullscreen Strategy
+            SectionHeader("Fullscreen Engine (Zero Overlay • 120Hz)", draft.strategy.description)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FullscreenStrategy.entries.forEach { strategy ->
+                FullscreenStrategy.entries.filter { it.visibleInUi }.forEach { strategy ->
                     FilterChip(
                         selected = draft.strategy == strategy,
                         onClick = { draft = draft.copy(strategy = strategy) },
@@ -129,24 +129,6 @@ fun ProfileEditorSheet(
                     FilterChip(
                         selected = draft.forceMode == mode,
                         onClick = { draft = draft.copy(forceMode = mode) },
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
-
-            // Aspect Ratio Override
-            SectionHeader(
-                "Aspect Ratio Target",
-                "Select Full Screen for edge-to-edge expansion."
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AspectRatioMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = draft.aspectRatioMode == mode,
-                        onClick = { draft = draft.copy(aspectRatioMode = mode) },
                         label = { Text(mode.label) }
                     )
                 }

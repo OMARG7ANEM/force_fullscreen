@@ -49,6 +49,16 @@ class ProfileRepository(context: Context) {
                 } else {
                     runCatching { json.decodeFromString<Map<String, AppProfile>>(rawProfiles) }
                         .getOrDefault(emptyMap())
+                        .mapValues { (_, profile) ->
+                            // Seamlessly migrate deprecated strategies to HyperOS Native (120Hz)
+                            if (profile.strategy == FullscreenStrategy.FIXED_ROTATION ||
+                                profile.strategy == FullscreenStrategy.LETTERBOX_EXPAND
+                            ) {
+                                profile.copy(strategy = FullscreenStrategy.HYPEROS_NATIVE)
+                            } else {
+                                profile
+                            }
+                        }
                 }
 
                 val rawSettings = prefs[keySettings]

@@ -454,7 +454,7 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        val dpiLabel = if (profile.dpiScalePercent == 100) "120Hz Native" else "${profile.dpiScalePercent}% DPI"
+                        val dpiLabel = if (profile.dpiScalePercent == 100) "Zero-Lag" else "${profile.dpiScalePercent}% DPI"
                         "${profile.strategy.label} • $dpiLabel"
                     } else {
                         appInfo.packageName

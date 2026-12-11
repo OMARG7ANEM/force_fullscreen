@@ -7,6 +7,7 @@ import com.fullstage.tablet.data.ActiveSessionState
 import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.ForceMode
 import com.fullstage.tablet.data.FullscreenStrategy
+import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.data.ProfileRepository
 import com.fullstage.tablet.data.ShizukuStatus
 import kotlinx.coroutines.CoroutineScope
@@ -57,8 +58,17 @@ class ForceController(
     private val floatingOverlay = FloatingControlOverlay(
         context = context,
         onTogglePause = { togglePauseForActiveApp() },
-        onAdjustDpi = { delta -> adjustActiveAppDpi(delta) }
+        onAdjustDpi = { delta -> adjustActiveAppDpi(delta) },
+        onRotateToggle = { rotateActiveAppManually() }
     )
+
+    private val sensorRotationTracker = SensorRotationTracker(context) { targetRot ->
+        scope.launch {
+            if (hasAnyRuntimeOverrideActive && shizukuEngine.isReady()) {
+                shizukuEngine.enableFixedLandscapeRotation(targetRot)
+            }
+        }
+    }
 
     init {
         // Auto-sync all enabled HyperOS rules whenever Shizuku connects (e.g. after tablet reboot)
@@ -193,7 +203,7 @@ class ForceController(
                 )
 
                 if (profile.lockLandscapeWhileOpen && profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN) {
-                    shizukuEngine.enableFixedLandscapeRotation()
+                    applyShizukuRotationForProfile(profile)
                     hasAnyRuntimeOverrideActive = true
                 }
 
@@ -279,6 +289,44 @@ class ForceController(
         setMasterEnabled(!repository.settings.value.masterEnabled)
     }
 
+    fun rotateActiveAppManually() {
+        scope.launch {
+            if (!shizukuEngine.isReady()) return@launch
+            // Pause sensor auto-flip for this manual choice so it doesn't fight the user's button tap
+            sensorRotationTracker.stop()
+            val newRot = shizukuEngine.toggleLandscapePortrait()
+            if (newRot != null) {
+                hasAnyRuntimeOverrideActive = true
+            }
+        }
+    }
+
+    private suspend fun applyShizukuRotationForProfile(profile: AppProfile) {
+        val (landPrimary, landReverse) = shizukuEngine.getLandscapeRotations()
+        val (portPrimary, portReverse) = shizukuEngine.getPortraitRotations()
+
+        val initialRot = when (profile.orientationMode) {
+            OrientationMode.LANDSCAPE -> landPrimary
+            OrientationMode.REVERSE_LANDSCAPE -> landReverse
+            OrientationMode.SENSOR_LANDSCAPE -> {
+                val cur = shizukuEngine.getCurrentDisplayRotation()
+                if (cur == landReverse) landReverse else landPrimary
+            }
+            OrientationMode.FULL_SENSOR -> {
+                shizukuEngine.getCurrentDisplayRotation()
+            }
+        }
+
+        val locked = shizukuEngine.enableFixedLandscapeRotation(initialRot)
+        val allowedSet = when (profile.orientationMode) {
+            OrientationMode.SENSOR_LANDSCAPE -> setOf(landPrimary, landReverse)
+            OrientationMode.FULL_SENSOR -> setOf(landPrimary, landReverse, portPrimary, portReverse)
+            OrientationMode.LANDSCAPE -> setOf(landPrimary)
+            OrientationMode.REVERSE_LANDSCAPE -> setOf(landReverse)
+        }
+        sensorRotationTracker.start(allowedSet, locked ?: initialRot)
+    }
+
     fun togglePauseForActiveApp() {
         val pkg = _session.value.activePackage ?: currentForegroundPackage ?: return
         scope.launch {
@@ -288,6 +336,7 @@ class ForceController(
                 applyRuntimeSession(profile)
             } else {
                 pausedPackages.add(pkg)
+                sensorRotationTracker.stop()
                 overlayEngine.clear()
                 shizukuEngine.restoreAllDisplayOverrides()
                 _session.value = _session.value.copy(
@@ -335,6 +384,7 @@ class ForceController(
         val appLabel = resolveAppLabel(profile.packageName)
 
         if (isPaused) {
+            sensorRotationTracker.stop()
             overlayEngine.clear()
             shizukuEngine.restoreAllDisplayOverrides()
             val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
@@ -374,8 +424,9 @@ class ForceController(
 
         if (useShizuku) {
             if (needsLandscapeLock) {
-                shizukuEngine.enableFixedLandscapeRotation()
+                applyShizukuRotationForProfile(profile)
             } else {
+                sensorRotationTracker.stop()
                 shizukuEngine.forceUnlockRotation()
             }
 
@@ -387,6 +438,7 @@ class ForceController(
                 shizukuEngine.restoreDensity()
             }
         } else {
+            sensorRotationTracker.stop()
             shizukuEngine.restoreAllDisplayOverrides()
         }
 
@@ -422,6 +474,7 @@ class ForceController(
     }
 
     fun restoreNormalState(forceUnlock: Boolean = false) {
+        sensorRotationTracker.stop()
         if (!forceUnlock && !hasAnyRuntimeOverrideActive && !overlayEngine.isActive()) return
         scope.launch {
             overlayEngine.clear()

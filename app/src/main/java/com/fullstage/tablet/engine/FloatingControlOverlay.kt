@@ -26,7 +26,8 @@ import kotlin.math.abs
 class FloatingControlOverlay(
     private val context: Context,
     private val onTogglePause: () -> Unit,
-    private val onAdjustDpi: (deltaPercent: Int) -> Unit
+    private val onAdjustDpi: (deltaPercent: Int) -> Unit,
+    private val onRotateToggle: () -> Unit
 ) {
 
     companion object {
@@ -163,7 +164,11 @@ class FloatingControlOverlay(
         container.removeAllViews()
 
         if (!isExpanded) {
-            val badgeText = if (lastPaused) "FS ⏸" else "FS ${lastDpiPercent}%"
+            val badgeText = when {
+                lastPaused -> "FS ⏸"
+                lastDpiPercent == 100 -> "FS ↻"
+                else -> "FS ${lastDpiPercent}%"
+            }
             val pill = makeChip(
                 text = badgeText,
                 textColor = if (lastPaused) Color.parseColor("#FBBF24") else Color.parseColor("#93C5FD")
@@ -173,6 +178,16 @@ class FloatingControlOverlay(
             }
             container.addView(pill)
             return
+        }
+
+        // 1-tap Rotate button (Landscape <-> Portrait)
+        if (lastShizukuReady) {
+            container.addView(
+                makeChip(text = "↻ Rotate", textColor = Color.parseColor("#93C5FD")) {
+                    onRotateToggle()
+                }
+            )
+            container.addView(makeDivider())
         }
 
         // Pause / Resume button

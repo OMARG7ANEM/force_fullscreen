@@ -56,6 +56,8 @@ class ShizukuEngine(private val context: Context) {
     private var originalIgnoreOrientationRequest: Boolean? = null
     private var hasChangedIgnoreOrientationRequest: Boolean = false
     private var hasLockedFixedRotation: Boolean = false
+    @Volatile
+    private var currentLockedRotation: Int? = null
     private var originalAccelerometerRotation: String? = null
     private var hasModifiedLetterboxStyle: Boolean = false
 
@@ -267,22 +269,78 @@ class ShizukuEngine(private val context: Context) {
      * Xiaomi HyperOS renders the app full-screen horizontally without blurred sidebars.
      * Always paired with [restoreAllDisplayOverrides] on exit so the tablet never stays locked.
      */
-    suspend fun enableFixedLandscapeRotation(): Boolean {
-        if (!isReady()) return false
+    suspend fun enableFixedLandscapeRotation(targetRotation: Int? = null): Int? {
+        if (!isReady()) return null
         return mutex.withLock {
             if (originalAccelerometerRotation == null) {
                 val cur = exec("settings get system accelerometer_rotation").getOrNull()?.trim()
                 originalAccelerometerRotation = if (cur == "0" || cur == "1") cur else "1"
             }
-            val landscapeRot = detectLandscapeRotationValue()
-            val cmd = "wm user-rotation -d 0 lock $landscapeRot; wm fixed-to-user-rotation -d 0 enabled"
+            val rot = targetRotation ?: detectLandscapeRotationValue()
+            if (hasLockedFixedRotation && currentLockedRotation == rot) {
+                return@withLock rot
+            }
+            val cmd = "wm user-rotation -d 0 lock $rot; wm fixed-to-user-rotation -d 0 enabled"
             val res = exec("$cmd 2>&1")
             hasLockedFixedRotation = true
+            currentLockedRotation = rot
             lastExecutionLog = buildString {
                 appendLine(lastExecutionLog)
-                appendLine("[Lock Landscape rot=$landscapeRot] ${res.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                appendLine("[Lock Rotation rot=$rot] ${res.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
             }.trim()
-            res.isSuccess
+            if (res.isSuccess) rot else null
+        }
+    }
+
+    /**
+     * Toggles the active forced app cleanly between Landscape and Portrait (for the 1-tap Rotate button).
+     */
+    suspend fun toggleLandscapePortrait(): Int? {
+        val current = currentLockedRotation ?: getCurrentDisplayRotation()
+        val (landPrimary, landReverse) = getLandscapeRotations()
+        val (portPrimary, _) = getPortraitRotations()
+        val next = if (current == landPrimary || current == landReverse) {
+            portPrimary
+        } else {
+            landPrimary
+        }
+        return enableFixedLandscapeRotation(next)
+    }
+
+    fun getCurrentLockedRotation(): Int? = currentLockedRotation
+
+    fun getLandscapeRotations(): Pair<Int, Int> {
+        return if (isNaturalOrientationPortrait()) {
+            Surface.ROTATION_90 to Surface.ROTATION_270
+        } else {
+            Surface.ROTATION_0 to Surface.ROTATION_180
+        }
+    }
+
+    fun getPortraitRotations(): Pair<Int, Int> {
+        return if (isNaturalOrientationPortrait()) {
+            Surface.ROTATION_0 to Surface.ROTATION_180
+        } else {
+            Surface.ROTATION_90 to Surface.ROTATION_270
+        }
+    }
+
+    fun getCurrentDisplayRotation(): Int {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        @Suppress("DEPRECATION")
+        return wm.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    }
+
+    private fun isNaturalOrientationPortrait(): Boolean {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val bounds = wm.currentWindowMetrics.bounds
+        val rot = getCurrentDisplayRotation()
+        val isLandNow = bounds.width() >= bounds.height()
+        // If rotation 90 or 270 is landscape, then natural rotation 0 is portrait.
+        return if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) {
+            isLandNow
+        } else {
+            !isLandNow
         }
     }
 
@@ -292,6 +350,7 @@ class ShizukuEngine(private val context: Context) {
     suspend fun forceUnlockRotation() {
         if (!isReady()) {
             hasLockedFixedRotation = false
+            currentLockedRotation = null
             return
         }
         mutex.withLock {
@@ -302,6 +361,7 @@ class ShizukuEngine(private val context: Context) {
                     "settings put system accelerometer_rotation $restoreAccel"
             )
             hasLockedFixedRotation = false
+            currentLockedRotation = null
         }
     }
 
@@ -399,6 +459,7 @@ class ShizukuEngine(private val context: Context) {
     suspend fun restoreAllDisplayOverrides() {
         if (!isReady()) {
             hasLockedFixedRotation = false
+            currentLockedRotation = null
             hasChangedIgnoreOrientationRequest = false
             hasModifiedLetterboxStyle = false
             hasAppliedDpiOverride = false
@@ -413,6 +474,7 @@ class ShizukuEngine(private val context: Context) {
                 cmds.add("wm user-rotation -d 0 free")
                 cmds.add("settings put system accelerometer_rotation $restoreAccel")
                 hasLockedFixedRotation = false
+                currentLockedRotation = null
             }
             if (hasChangedIgnoreOrientationRequest) {
                 val restoreVal = if (originalIgnoreOrientationRequest != false) "true" else "false"

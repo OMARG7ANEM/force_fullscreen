@@ -54,10 +54,10 @@ enum class OrientationMode(
     val label: String,
     val activityInfoOrientation: Int
 ) {
-    SENSOR_LANDSCAPE("Auto Landscape", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE),
-    LANDSCAPE("Landscape", ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE),
-    REVERSE_LANDSCAPE("Reverse Landscape", ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE),
-    FULL_SENSOR("Full Sensor (Any)", ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR)
+    SENSOR_LANDSCAPE("Auto Landscape (Flip)", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE),
+    FULL_SENSOR("Free Rotate (All 4 Ways)", ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR),
+    LANDSCAPE("Landscape Left", ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE),
+    REVERSE_LANDSCAPE("Landscape Right", ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE)
 }
 
 @Serializable

@@ -134,23 +134,30 @@ fun ProfileEditorSheet(
                 }
             }
 
-            // Orientation Mode (used only in Overlay fallback)
-            if (draft.forceMode == ForceMode.OVERLAY_ONLY || !shizukuReady) {
-                SectionHeader(
-                    "Overlay Orientation",
-                    "Used when running in Overlay fallback mode."
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OrientationMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = draft.orientationMode == mode,
-                            onClick = { draft = draft.copy(orientationMode = mode) },
-                            label = { Text(mode.label) }
-                        )
-                    }
+            // Rotation Behavior inside the app (works natively via Shizuku sensor — zero overlays!)
+            SectionHeader(
+                "Rotation Inside App",
+                when (draft.orientationMode) {
+                    OrientationMode.SENSOR_LANDSCAPE ->
+                        "Stays full-screen horizontal and auto-flips between left & right landscape when you flip the tablet."
+                    OrientationMode.FULL_SENSOR ->
+                        "Rotates freely between full-screen landscape AND portrait as you physically turn your tablet."
+                    OrientationMode.LANDSCAPE ->
+                        "Locked to Landscape Left while this app is open."
+                    OrientationMode.REVERSE_LANDSCAPE ->
+                        "Locked to Landscape Right while this app is open."
+                }
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OrientationMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = draft.orientationMode == mode,
+                        onClick = { draft = draft.copy(orientationMode = mode) },
+                        label = { Text(mode.label) }
+                    )
                 }
             }
 

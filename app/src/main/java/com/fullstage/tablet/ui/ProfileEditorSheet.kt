@@ -182,6 +182,13 @@ fun ProfileEditorSheet(
             HorizontalDivider()
 
             ToggleRow(
+                title = "Lock Landscape While Open (Zero Overlay)",
+                subtitle = "Keeps display horizontal while this app is active and automatically unlocks tablet rotation the moment you exit.",
+                checked = draft.lockLandscapeWhileOpen,
+                onCheckedChange = { draft = draft.copy(lockLandscapeWhileOpen = it) }
+            )
+
+            ToggleRow(
                 title = "Force Resizable Activities",
                 subtitle = "Lets non-resizable apps expand cleanly to fill the tablet display.",
                 checked = draft.forceResizable,

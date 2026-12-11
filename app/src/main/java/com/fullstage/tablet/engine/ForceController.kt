@@ -8,6 +8,7 @@ import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.ForceMode
 import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.ProfileRepository
+import com.fullstage.tablet.data.ShizukuStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,12 +20,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Zero-lag orchestrator centered on Xiaomi HyperOS native fullscreen
- * (`cmd miui_embedding_window enable` + `set-fixedOri disable::true`) and Android 16/17
- * `UNIVERSAL_RESIZABLE_BY_DEFAULT`.
- *
- * When DPI is 100% and Floating Pill is OFF, ZERO overlays and ZERO shell commands run
- * while using forced apps -> full native 120Hz/144Hz smoothness.
+ * Full-functionality zero-lag orchestrator for Xiaomi HyperOS / Android 13–17 tablets:
+ * 1. Persistent native rule (applied once on toggle/save):
+ *    `cmd miui_embedding_window enable <pkg>` + `set-fixedOri <pkg> disable::true`
+ *    + Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT`
+ * 2. Scoped foreground landscape lock (applied ONLY while a forced app is open):
+ *    `wm user-rotation -d 0 lock <landscapeRot>` + `wm fixed-to-user-rotation -d 0 enabled`
+ *    (zero overlays -> full 120Hz/144Hz smoothness)
+ * 3. Guaranteed automatic unlock on exit (Home, Recents, other apps, FullStage, Screen Off, Pause):
+ *    `wm fixed-to-user-rotation -d 0 default` + `wm user-rotation -d 0 free` + original auto-rotate
  */
 class ForceController(
     private val context: Context,
@@ -56,19 +60,58 @@ class ForceController(
         onAdjustDpi = { delta -> adjustActiveAppDpi(delta) }
     )
 
+    init {
+        // Auto-sync all enabled HyperOS rules whenever Shizuku connects (e.g. after tablet reboot)
+        scope.launch {
+            shizukuEngine.status.collect { status ->
+                if (status == ShizukuStatus.READY && repository.settings.value.masterEnabled) {
+                    delay(400L)
+                    val enabledProfiles = repository.profiles.value.values.filter {
+                        it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
+                    }
+                    for (profile in enabledProfiles) {
+                        val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                        shizukuEngine.applyPersistentFullscreenOverrides(
+                            packageName = profile.packageName,
+                            enabled = true,
+                            useHyperOsNative = useHyperOs,
+                            forceResizable = profile.forceResizable
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun onReturnedToFullStage() {
         if (SystemClock.elapsedRealtime() < launchGraceUntilMs) {
             Log.d(TAG, "Ignoring FullStage window event during launch grace window")
             return
         }
         currentForegroundPackage = context.packageName
-        restoreNormalState()
+        pendingLaunchPackage = null
+        restoreNormalState(forceUnlock = true)
+    }
+
+    fun onScreenOff() {
+        launchGraceUntilMs = 0L
+        pendingLaunchPackage = null
+        currentForegroundPackage = null
+        restoreNormalState(forceUnlock = true)
     }
 
     fun onForegroundPackageChanged(packageName: String) {
-        if (SystemClock.elapsedRealtime() < launchGraceUntilMs && packageName != pendingLaunchPackage) {
-            return
+        val now = SystemClock.elapsedRealtime()
+        if (now < launchGraceUntilMs) {
+            if (packageName == pendingLaunchPackage) {
+                // Target app actually opened! End grace window immediately so exiting anytime unlocks rotation.
+                launchGraceUntilMs = 0L
+                pendingLaunchPackage = null
+            } else {
+                return
+            }
         }
+
         if (packageName == currentForegroundPackage) return
         currentForegroundPackage = packageName
 
@@ -79,7 +122,7 @@ class ForceController(
 
             if (!settings.masterEnabled || profile == null || !profile.enabled) {
                 if (hasAnyRuntimeOverrideActive) {
-                    delay(settings.restoreDelayMs)
+                    delay(settings.restoreDelayMs.coerceAtMost(300L))
                     if (currentForegroundPackage == packageName) {
                         restoreNormalState()
                     }
@@ -93,7 +136,7 @@ class ForceController(
 
     /**
      * Persists or reverts native HyperOS / Android 17 fullscreen rules ONCE when a profile
-     * is toggled or edited, and force-stops the app so the change applies on next launch.
+     * is toggled or edited, and force-stops the app so the change applies cleanly on next launch.
      */
     fun onProfileSaved(profile: AppProfile) {
         scope.launch {
@@ -125,11 +168,12 @@ class ForceController(
     }
 
     /**
-     * Applies overrides, force-stops the app for a clean start, and launches it.
+     * Applies persistent HyperOS rules + foreground landscape lock, force-stops the app
+     * for a clean start, and launches it into full-screen landscape.
      */
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
         pendingLaunchPackage = profile.packageName
-        launchGraceUntilMs = SystemClock.elapsedRealtime() + 3500L
+        launchGraceUntilMs = SystemClock.elapsedRealtime() + 3000L
         currentForegroundPackage = profile.packageName
 
         scope.launch {
@@ -148,8 +192,22 @@ class ForceController(
                     forceResizable = profile.forceResizable
                 )
 
+                if (profile.lockLandscapeWhileOpen && profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN) {
+                    shizukuEngine.enableFixedLandscapeRotation()
+                    hasAnyRuntimeOverrideActive = true
+                }
+
                 if (profile.dpiScalePercent != 100) {
                     shizukuEngine.applyDpiScale(profile.dpiScalePercent)
+                    hasAnyRuntimeOverrideActive = true
+                }
+
+                if (profile.showFloatingToggle && repository.settings.value.floatingBubbleEnabled) {
+                    floatingOverlay.showOrUpdate(
+                        isPaused = false,
+                        dpiScalePercent = profile.dpiScalePercent,
+                        shizukuReady = true
+                    )
                     hasAnyRuntimeOverrideActive = true
                 }
 
@@ -190,7 +248,6 @@ class ForceController(
         scope.launch {
             repository.updateSettings { it.copy(masterEnabled = enabled) }
 
-            // Sync all enabled profiles with Xiaomi HyperOS / Android 17 persistent state
             if (shizukuEngine.isReady()) {
                 val enabledProfiles = repository.profiles.value.values.filter {
                     it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
@@ -207,7 +264,7 @@ class ForceController(
             }
 
             if (!enabled) {
-                restoreNormalState()
+                restoreNormalState(forceUnlock = true)
             } else {
                 val activePkg = currentForegroundPackage ?: return@launch
                 val profile = repository.getProfile(activePkg)
@@ -268,8 +325,8 @@ class ForceController(
     }
 
     /**
-     * Zero-overhead runtime handler: for HyperOS Native profiles at 100% DPI with no floating pill,
-     * this performs ZERO shell commands and attaches ZERO overlays (full 120Hz/144Hz smoothness).
+     * Runs when switching into a forced app from anywhere (Home Screen, Recents, etc.).
+     * Locks display 0 to landscape (zero overlays, full 120Hz) and applies optional DPI/pill.
      */
     private suspend fun applyRuntimeSession(profile: AppProfile) {
         val isPaused = pausedPackages.contains(profile.packageName)
@@ -306,6 +363,9 @@ class ForceController(
         val needsOverlay = profile.forceMode == ForceMode.OVERLAY_ONLY ||
             (profile.forceMode == ForceMode.AUTO_HYBRID && !shizukuReady)
 
+        val needsLandscapeLock = useShizuku &&
+            profile.lockLandscapeWhileOpen &&
+            profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN
         val needsDpiChange = useShizuku && profile.dpiScalePercent != 100
         val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
 
@@ -313,6 +373,12 @@ class ForceController(
         var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
 
         if (useShizuku) {
+            if (needsLandscapeLock) {
+                shizukuEngine.enableFixedLandscapeRotation()
+            } else {
+                shizukuEngine.forceUnlockRotation()
+            }
+
             if (needsDpiChange) {
                 val (target, base) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
                 appliedDpi = target
@@ -341,7 +407,7 @@ class ForceController(
             floatingOverlay.hide()
         }
 
-        hasAnyRuntimeOverrideActive = overlayApplied || needsDpiChange || showPill
+        hasAnyRuntimeOverrideActive = overlayApplied || needsLandscapeLock || needsDpiChange || showPill
 
         _session.value = ActiveSessionState(
             activePackage = profile.packageName,
@@ -355,11 +421,14 @@ class ForceController(
         )
     }
 
-    fun restoreNormalState() {
-        if (!hasAnyRuntimeOverrideActive && !overlayEngine.isActive()) return
+    fun restoreNormalState(forceUnlock: Boolean = false) {
+        if (!forceUnlock && !hasAnyRuntimeOverrideActive && !overlayEngine.isActive()) return
         scope.launch {
             overlayEngine.clear()
             floatingOverlay.hide()
+            if (forceUnlock) {
+                shizukuEngine.forceUnlockRotation()
+            }
             shizukuEngine.restoreAllDisplayOverrides()
             hasAnyRuntimeOverrideActive = false
             _session.value = ActiveSessionState(

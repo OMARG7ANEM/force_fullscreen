@@ -83,6 +83,12 @@ data class AppProfile(
     val dpiScalePercent: Int = 100,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FULLSCREEN,
     val forceResizable: Boolean = true,
+    /**
+     * Locks display 0 to landscape via Shizuku (`wm fixed-to-user-rotation` + `wm user-rotation lock`)
+     * ONLY while this app is in the foreground, and automatically unlocks rotation the moment you exit.
+     * Required alongside `cmd miui_embedding_window` so portrait-locked apps stay horizontal at 120Hz.
+     */
+    val lockLandscapeWhileOpen: Boolean = true,
     val disableTabletLetterbox: Boolean = false,
     /**
      * Off by default to keep 120Hz/144Hz hardware scanout untouched.
@@ -94,7 +100,7 @@ data class AppProfile(
 data class GlobalSettings(
     val masterEnabled: Boolean = true,
     val defaultDpiScalePercent: Int = 100,
-    val restoreDelayMs: Long = 450L,
+    val restoreDelayMs: Long = 250L,
     val floatingBubbleEnabled: Boolean = true
 )
 

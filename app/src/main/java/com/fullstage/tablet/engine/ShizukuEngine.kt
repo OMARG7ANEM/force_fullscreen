@@ -56,6 +56,7 @@ class ShizukuEngine(private val context: Context) {
     private var originalIgnoreOrientationRequest: Boolean? = null
     private var hasChangedIgnoreOrientationRequest: Boolean = false
     private var hasLockedFixedRotation: Boolean = false
+    private var originalAccelerometerRotation: String? = null
     private var hasModifiedLetterboxStyle: Boolean = false
 
     @Volatile
@@ -233,11 +234,6 @@ class ShizukuEngine(private val context: Context) {
             ).joinToString("; ")
         } else {
             buildList {
-                if (useHyperOsNative) {
-                    // Verified Xiaomi HyperOS native fullscreen (zero overlay, 120Hz)
-                    add("cmd miui_embedding_window enable $packageName")
-                    add("cmd miui_embedding_window set-fixedOri $packageName disable::true")
-                }
                 add("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName 2>/dev/null || true")
                 if (forceResizable) {
                     add("settings put global force_resizable_activities 1")
@@ -245,11 +241,15 @@ class ShizukuEngine(private val context: Context) {
                 }
                 add("am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER $packageName 2>/dev/null || true")
                 add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName 2>/dev/null || true")
-                add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName 2>/dev/null || true")
+                if (useHyperOsNative) {
+                    // Verified Xiaomi HyperOS native fullscreen (runs last so nothing overrides it)
+                    add("cmd miui_embedding_window enable $packageName")
+                    add("cmd miui_embedding_window set-fixedOri $packageName disable::true")
+                }
             }.joinToString("; ")
         }
 
-        val res = exec("$batchCmd 2>&1")
+        val res = exec("{ $batchCmd ; } 2>&1")
         val state = exec("cmd miui_embedding_window list $packageName 2>&1").getOrElse { "" }
         val summary = buildString {
             appendLine("[${if (enabled) "ENABLE" else "DISABLE"} $packageName]")
@@ -258,6 +258,51 @@ class ShizukuEngine(private val context: Context) {
         }.trim()
         lastExecutionLog = summary
         summary
+    }
+
+    /**
+     * Locks display 0 to landscape via WindowManagerService (zero overlay, 120Hz smooth)
+     * while a forced portrait-only app is in the foreground.
+     * Paired with `cmd miui_embedding_window enable` + `set-fixedOri disable::true` so
+     * Xiaomi HyperOS renders the app full-screen horizontally without blurred sidebars.
+     * Always paired with [restoreAllDisplayOverrides] on exit so the tablet never stays locked.
+     */
+    suspend fun enableFixedLandscapeRotation(): Boolean {
+        if (!isReady()) return false
+        return mutex.withLock {
+            if (originalAccelerometerRotation == null) {
+                val cur = exec("settings get system accelerometer_rotation").getOrNull()?.trim()
+                originalAccelerometerRotation = if (cur == "0" || cur == "1") cur else "1"
+            }
+            val landscapeRot = detectLandscapeRotationValue()
+            val cmd = "wm user-rotation -d 0 lock $landscapeRot; wm fixed-to-user-rotation -d 0 enabled"
+            val res = exec("$cmd 2>&1")
+            hasLockedFixedRotation = true
+            lastExecutionLog = buildString {
+                appendLine(lastExecutionLog)
+                appendLine("[Lock Landscape rot=$landscapeRot] ${res.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+            }.trim()
+            res.isSuccess
+        }
+    }
+
+    /**
+     * Immediately unlocks display rotation (safe to call even if in-memory flag was reset).
+     */
+    suspend fun forceUnlockRotation() {
+        if (!isReady()) {
+            hasLockedFixedRotation = false
+            return
+        }
+        mutex.withLock {
+            val restoreAccel = originalAccelerometerRotation ?: "1"
+            exec(
+                "wm fixed-to-user-rotation -d 0 default; " +
+                    "wm user-rotation -d 0 free; " +
+                    "settings put system accelerometer_rotation $restoreAccel"
+            )
+            hasLockedFixedRotation = false
+        }
     }
 
     /**
@@ -363,8 +408,10 @@ class ShizukuEngine(private val context: Context) {
         mutex.withLock {
             val cmds = mutableListOf<String>()
             if (hasLockedFixedRotation) {
+                val restoreAccel = originalAccelerometerRotation ?: "1"
                 cmds.add("wm fixed-to-user-rotation -d 0 default")
                 cmds.add("wm user-rotation -d 0 free")
+                cmds.add("settings put system accelerometer_rotation $restoreAccel")
                 hasLockedFixedRotation = false
             }
             if (hasChangedIgnoreOrientationRequest) {

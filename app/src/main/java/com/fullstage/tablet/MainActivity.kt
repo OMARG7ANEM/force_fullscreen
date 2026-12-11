@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshSystemState()
+        viewModel.forceController.onReturnedToFullStage()
     }
 
     private fun openOverlayPermissionSettings() {

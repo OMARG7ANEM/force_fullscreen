@@ -6,11 +6,14 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Log
+import android.view.Surface
+import android.view.WindowManager
 import com.fullstage.tablet.BuildConfig
 import com.fullstage.tablet.IShellService
 import com.fullstage.tablet.data.AspectRatioMode
 import com.fullstage.tablet.data.ShizukuStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,14 +21,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Zero-lag privileged (no-root) windowing engine via Shizuku:
- * 1. Direct Android 14+ IPackageManager.setUserMinAspectRatio() (native WMS fullscreen, 0 overlays)
- * 2. Batched Android 13–16 `am compat` per-app overrides (applied ONCE on save, never polled)
- * 3. Optional per-app DPI scaling (`wm density`) — untouched when 100% for zero frame drops
- * 4. Optional tablet letterbox toggle (`wm set-ignore-orientation-request`) for stubborn HyperOS apps
+ * Zero-lag privileged (no-root) windowing engine via Shizuku.
+ * Supports 4 native strategies on Android 13–17 & Xiaomi HyperOS:
+ * 1. FIXED_ROTATION: `wm fixed-to-user-rotation enabled` + `wm user-rotation lock` + `ignoreOrientationRequest false`
+ * 2. FREEFORM_FULLSCREEN: launches app in `--windowingMode 5` and resizes task to exact landscape screen bounds
+ * 3. LETTERBOX_EXPAND: `cmd window set-letterbox-style` wide aspect override
+ * 4. NATIVE_COMPAT: Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT` + `am compat` + `cmd miui_embedding_window`
  */
 class ShizukuEngine(private val context: Context) {
 
@@ -49,6 +55,8 @@ class ShizukuEngine(private val context: Context) {
 
     private var originalIgnoreOrientationRequest: Boolean? = null
     private var hasChangedIgnoreOrientationRequest: Boolean = false
+    private var hasLockedFixedRotation: Boolean = false
+    private var hasModifiedLetterboxStyle: Boolean = false
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -179,17 +187,7 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Persists ALL native fullscreen overrides for [packageName] in one shot:
-     * 1. Direct IPackageManager.setUserMinAspectRatio(pkg, userId, aspectRatio)
-     * 2. Single batched `am compat` command for:
-     *    - FORCE_RESIZE_APP
-     *    - OVERRIDE_ANY_ORIENTATION
-     *    - OVERRIDE_ANY_ORIENTATION_TO_USER (key for large-screen landscape fullscreen!)
-     *    - OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION (blocks programmatic portrait locks!)
-     *    - OVERRIDE_MIN_ASPECT_RATIO (disabled so narrow phone aspect boxes are removed)
-     *    - OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP
-     *
-     * Applied ONCE when saved/toggled — zero background runtime cost while using the app.
+     * Persists native Android 13–17 & Xiaomi HyperOS overrides ONCE when saved/toggled.
      */
     suspend fun applyPersistentFullscreenOverrides(
         packageName: String,
@@ -218,10 +216,10 @@ class ShizukuEngine(private val context: Context) {
                 AspectRatioMode.UNSET -> 0
             }
             buildList {
-                // Android 16/17 native large-screen adaptive override (ignores orientation & aspect locks!)
                 add("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName")
                 if (forceResizable) {
                     add("settings put global force_resizable_activities 1")
+                    add("settings put global enable_freeform_support 1")
                     add("am compat enable FORCE_RESIZE_APP $packageName")
                 }
                 add("am compat enable OVERRIDE_ANY_ORIENTATION $packageName")
@@ -229,7 +227,6 @@ class ShizukuEngine(private val context: Context) {
                 add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName")
                 add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
                 add("am compat enable OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName")
-                // Xiaomi HyperOS native embedding/size-compat hooks (safe no-op on non-Xiaomi devices)
                 add("cmd miui_embedding_window disable-system-override $packageName 2>/dev/null || true")
                 add("cmd miui_embedding_window disable $packageName 2>/dev/null || true")
                 add("cmd miui_embedding_window set-scale $packageName $miuiScale 2>/dev/null || true")
@@ -241,8 +238,179 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Runs a safe `cmd miui_embedding_window <args>` command for live HyperOS testing.
+     * Strategy 1 (FIXED_ROTATION):
+     * Locks display 0 directly in WindowManagerService to the current landscape rotation
+     * (zero overlay needed!) AND turns off `ignoreOrientationRequest` so HyperOS/Android
+     * stops pillarboxing the app while preventing the app from rotating the display to portrait.
      */
+    suspend fun enableFixedLandscapeRotation(): Boolean {
+        if (!isReady()) return false
+        return mutex.withLock {
+            cacheIgnoreOrientationDefault()
+            val landscapeRot = detectLandscapeRotationValue()
+            val cmd = listOf(
+                "wm user-rotation -d 0 lock $landscapeRot",
+                "wm fixed-to-user-rotation -d 0 enabled",
+                "wm set-ignore-orientation-request -d 0 false"
+            ).joinToString("; ")
+            val ok = exec(cmd).isSuccess
+            hasLockedFixedRotation = true
+            hasChangedIgnoreOrientationRequest = true
+            ok
+        }
+    }
+
+    /**
+     * Strategy 2 (FREEFORM_FULLSCREEN):
+     * Launches [packageName] in Freeform windowing mode (`--windowingMode 5`) and resizes
+     * its task directly to exact full landscape screen dimensions `0 0 W H`.
+     * Completely bypasses fullscreen fixed-orientation letterboxing on HyperOS & Android 17!
+     */
+    suspend fun launchInMaximizedFreeform(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext false
+        if (!isReady()) return@withContext false
+
+        val launchComponent = context.packageManager
+            .getLaunchIntentForPackage(packageName)
+            ?.component
+            ?.flattenToShortString()
+            ?: return@withContext false
+
+        val (landscapeW, landscapeH) = getLandscapeScreenSize()
+
+        exec(
+            "settings put global force_resizable_activities 1; " +
+                "settings put global enable_freeform_support 1; " +
+                "am force-stop $packageName"
+        )
+        delay(150L)
+
+        // Launch directly into Freeform windowing mode (5)
+        exec("am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $launchComponent")
+
+        // Wait briefly for the task to appear, then find its taskId and resize to full screen
+        repeat(6) {
+            delay(180L)
+            val taskId = findLatestTaskIdForPackage(packageName)
+            if (taskId != null) {
+                exec("am task resize $taskId 0 0 $landscapeW $landscapeH")
+                return@withContext true
+            }
+        }
+        false
+    }
+
+    private suspend fun findLatestTaskIdForPackage(packageName: String): Int? {
+        val out = exec("dumpsys activity activities | grep -E 'Task\\{|taskId=' | grep '$packageName' | head -n 5")
+            .getOrNull()
+            .orEmpty()
+        // Matches `#123` or `taskId=123` or `id=123`
+        val regex = Regex("(?:taskId=|\\bid=|#)(\\d+)")
+        return regex.find(out)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    /**
+     * Strategy 3 (LETTERBOX_EXPAND):
+     * Widens Android's letterbox aspect ratio configuration via `cmd window set-letterbox-style`.
+     */
+    suspend fun enableExpandedLetterboxStyle(): Boolean {
+        if (!isReady()) return false
+        return mutex.withLock {
+            val cmd = listOf(
+                "cmd window set-letterbox-style --aspectRatio 1.0",
+                "cmd window set-letterbox-style --defaultMinAspectRatioForUnresizableApps 1.0",
+                "cmd window set-letterbox-style --isUserAppAspectRatioFullscreenEnabled true",
+                "cmd window set-letterbox-style --isSplitScreenAspectRatioForUnresizableAppsEnabled true"
+            ).joinToString("; ")
+            val ok = exec(cmd).isSuccess
+            hasModifiedLetterboxStyle = true
+            ok
+        }
+    }
+
+    /**
+     * Restores all temporary display/window overrides (rotation lock, letterbox, density)
+     * back to the tablet's normal state.
+     */
+    suspend fun restoreAllDisplayOverrides() {
+        if (!isReady()) {
+            hasLockedFixedRotation = false
+            hasChangedIgnoreOrientationRequest = false
+            hasModifiedLetterboxStyle = false
+            hasAppliedDpiOverride = false
+            lastAppliedDpi = null
+            return
+        }
+        mutex.withLock {
+            val cmds = mutableListOf<String>()
+            if (hasLockedFixedRotation) {
+                cmds.add("wm fixed-to-user-rotation -d 0 default")
+                cmds.add("wm user-rotation -d 0 free")
+                hasLockedFixedRotation = false
+            }
+            if (hasChangedIgnoreOrientationRequest) {
+                val restoreVal = if (originalIgnoreOrientationRequest != false) "true" else "false"
+                cmds.add("wm set-ignore-orientation-request -d 0 $restoreVal")
+                hasChangedIgnoreOrientationRequest = false
+            }
+            if (hasModifiedLetterboxStyle) {
+                cmds.add("cmd window reset-letterbox-style")
+                hasModifiedLetterboxStyle = false
+            }
+            if (hasAppliedDpiOverride) {
+                val dpiCmd = if (originalOverrideDpi != null) {
+                    "wm density $originalOverrideDpi"
+                } else {
+                    "wm density reset"
+                }
+                cmds.add(dpiCmd)
+                hasAppliedDpiOverride = false
+                lastAppliedDpi = null
+            }
+            if (cmds.isNotEmpty()) {
+                exec(cmds.joinToString("; "))
+            }
+        }
+    }
+
+    private suspend fun cacheIgnoreOrientationDefault() {
+        if (originalIgnoreOrientationRequest != null) return
+        val currentOut = exec("wm get-ignore-orientation-request -d 0").getOrNull().orEmpty()
+        originalIgnoreOrientationRequest = when {
+            currentOut.contains("true", ignoreCase = true) -> true
+            currentOut.contains("false", ignoreCase = true) -> false
+            else -> true
+        }
+    }
+
+    /**
+     * Determines which rotation constant (0..3) corresponds to landscape on this tablet.
+     * Landscape-natural tablets (like Xiaomi Pad) use 0 (or 2); portrait-natural use 1 (or 3).
+     */
+    private fun detectLandscapeRotationValue(): Int {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val bounds = wm.currentWindowMetrics.bounds
+        val isCurrentlyLandscape = bounds.width() >= bounds.height()
+        @Suppress("DEPRECATION")
+        val currentRot = wm.defaultDisplay?.rotation ?: Surface.ROTATION_0
+
+        return if (isCurrentlyLandscape) {
+            currentRot
+        } else {
+            // Rotate 90 degrees from portrait into landscape
+            when (currentRot) {
+                Surface.ROTATION_0, Surface.ROTATION_180 -> Surface.ROTATION_90
+                else -> Surface.ROTATION_0
+            }
+        }
+    }
+
+    private fun getLandscapeScreenSize(): Pair<Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val bounds = wm.currentWindowMetrics.bounds
+        return max(bounds.width(), bounds.height()) to min(bounds.width(), bounds.height())
+    }
+
     suspend fun runMiuiEmbeddingCommand(args: String): String = withContext(Dispatchers.IO) {
         if (!isReady()) return@withContext "Shizuku not connected"
         exec("cmd miui_embedding_window $args 2>&1")
@@ -250,36 +418,27 @@ class ShizukuEngine(private val context: Context) {
             .ifBlank { "(ok, empty output)" }
     }
 
-    /**
-     * Collects full Xiaomi HyperOS `miui_embedding_window` syntax, package state,
-     * and sample rules so we can see exact fixedOri / scale behavior.
-     */
     suspend fun runDiagnostics(packageName: String): String = withContext(Dispatchers.IO) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
         if (shellService == null) return@withContext "Shizuku not connected"
 
-        val universalCompat = exec("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName 2>&1")
-            .getOrElse { it.message ?: "err" }
-        val helpTail = exec("cmd miui_embedding_window help 2>&1 | tail -n 20")
-            .getOrElse { it.message ?: "err" }
-        val fixedOriUsage = exec("cmd miui_embedding_window set-fixedOri 2>&1")
-            .getOrElse { it.message ?: "err" }
-        val pkgState = exec("cmd miui_embedding_window list $packageName 2>&1")
-            .getOrElse { it.message ?: "err" }
-        val sampleRules = exec("cmd miui_embedding_window list 2>&1 | head -n 20")
-            .getOrElse { it.message ?: "err" }
+        val fixedRot = exec("wm fixed-to-user-rotation -d 0 2>&1").getOrElse { "err" }
+        val letterbox = exec("cmd window get-letterbox-style 2>&1 | head -n 15").getOrElse { "err" }
+        val dumpLandscape = exec("cmd miui_embedding_window dump-landscape 2>&1 | head -n 15")
+            .getOrElse { "err" }
+        val actDump = exec("dumpsys activity activities | grep -iE '$packageName|mBounds=|inSizeCompat|requestedOrientation|letterbox' | head -n 20")
+            .getOrElse { "err" }
+        val (w, h) = getLandscapeScreenSize()
 
         buildString {
-            appendLine("Package: $packageName")
-            appendLine("UNIVERSAL_RESIZABLE_BY_DEFAULT: ${universalCompat.ifBlank { "OK" }}")
-            appendLine("--- set-fixedOri usage ---")
-            appendLine(fixedOriUsage.ifBlank { "(empty)" })
-            appendLine("--- list $packageName ---")
-            appendLine(pkgState.ifBlank { "(empty)" })
-            appendLine("--- help (tail) ---")
-            appendLine(helpTail.ifBlank { "(empty)" })
-            appendLine("--- sample rules ---")
-            appendLine(sampleRules.take(1000).ifBlank { "(empty)" })
+            appendLine("Package: $packageName | Landscape: ${w}x${h} (rot=${detectLandscapeRotationValue()})")
+            appendLine("fixed-to-user-rotation: ${fixedRot.ifBlank { "empty" }}")
+            appendLine("--- get-letterbox-style ---")
+            appendLine(letterbox.take(600).ifBlank { "(empty)" })
+            appendLine("--- dump-landscape ---")
+            appendLine(dumpLandscape.take(500).ifBlank { "(empty)" })
+            appendLine("--- activity bounds/compat ---")
+            appendLine(actDump.take(900).ifBlank { "(empty)" })
         }.trim()
     }
 
@@ -303,50 +462,12 @@ class ShizukuEngine(private val context: Context) {
         }
     }
 
-    suspend fun disableLetterboxForSession(): Boolean {
-        if (!isReady()) return false
-        return mutex.withLock {
-            if (originalIgnoreOrientationRequest == null) {
-                val currentOut = exec("wm get-ignore-orientation-request -d 0").getOrNull().orEmpty()
-                originalIgnoreOrientationRequest = when {
-                    currentOut.contains("true", ignoreCase = true) -> true
-                    currentOut.contains("false", ignoreCase = true) -> false
-                    else -> true
-                }
-            }
-            if (hasChangedIgnoreOrientationRequest) return@withLock true
-            val ok = exec("wm set-ignore-orientation-request -d 0 false").isSuccess
-            if (ok) {
-                hasChangedIgnoreOrientationRequest = true
-            }
-            ok
-        }
-    }
-
-    suspend fun restoreLetterboxSetting() {
-        if (!hasChangedIgnoreOrientationRequest) return
-        if (!isReady()) {
-            hasChangedIgnoreOrientationRequest = false
-            return
-        }
-        mutex.withLock {
-            if (!hasChangedIgnoreOrientationRequest) return@withLock
-            val restoreVal = if (originalIgnoreOrientationRequest != false) "true" else "false"
-            exec("wm set-ignore-orientation-request -d 0 $restoreVal")
-            hasChangedIgnoreOrientationRequest = false
-        }
-    }
-
     suspend fun forceStopApp(packageName: String): Boolean {
         if (!SAFE_PKG_REGEX.matches(packageName)) return false
         if (!isReady()) return false
         return exec("am force-stop $packageName").isSuccess
     }
 
-    /**
-     * Applies per-app DPI scale ONLY when scalePercent != 100.
-     * When 100%, does nothing if no override is active (zero frame drop!).
-     */
     suspend fun applyDpiScale(scalePercent: Int): Pair<Int?, Int?> {
         if (scalePercent == 100) {
             if (hasAppliedDpiOverride) restoreDensity()

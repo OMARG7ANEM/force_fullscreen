@@ -448,9 +448,8 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        val dpiLabel = if (profile.dpiScalePercent == 100) "Native 120Hz" else "${profile.dpiScalePercent}% DPI"
-                        val hyperOsTag = if (profile.disableTabletLetterbox) " • HyperOS Fix" else ""
-                        "${profile.aspectRatioMode.label} • $dpiLabel$hyperOsTag"
+                        val dpiLabel = if (profile.dpiScalePercent == 100) "120Hz Native" else "${profile.dpiScalePercent}% DPI"
+                        "${profile.strategy.label} • $dpiLabel"
                     } else {
                         appInfo.packageName
                     },

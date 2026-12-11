@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.AspectRatioMode
 import com.fullstage.tablet.data.ForceMode
+import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.OrientationMode
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -100,6 +101,21 @@ fun ProfileEditorSheet(
 
             HorizontalDivider()
 
+            // Fullscreen Strategy (the 4 real Android 17 / HyperOS engines)
+            SectionHeader("Fullscreen Strategy (Zero Overlay • 120Hz)", draft.strategy.description)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FullscreenStrategy.entries.forEach { strategy ->
+                    FilterChip(
+                        selected = draft.strategy == strategy,
+                        onClick = { draft = draft.copy(strategy = strategy) },
+                        label = { Text(strategy.label) }
+                    )
+                }
+            }
+
             // Engine Mode
             SectionHeader("Engine Mode", draft.forceMode.description)
             FlowRow(
@@ -115,14 +131,10 @@ fun ProfileEditorSheet(
                 }
             }
 
-            // Native Aspect Ratio (Android 13–16 via Shizuku)
+            // Aspect Ratio Override
             SectionHeader(
-                "Native Fullscreen Override (Shizuku • Zero Lag)",
-                if (shizukuReady) {
-                    "Uses Android's official IPackageManager aspect ratio & compat flags with zero overlays for full 120Hz/144Hz speed."
-                } else {
-                    "Connect Shizuku to use zero-lag native fullscreen overrides."
-                }
+                "Aspect Ratio Target",
+                "Select Full Screen for edge-to-edge expansion."
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -137,21 +149,23 @@ fun ProfileEditorSheet(
                 }
             }
 
-            // Orientation Mode (for Overlay fallback or HyperOS Letterbox Fix)
-            SectionHeader(
-                "Landscape Orientation (Fallback / HyperOS Fix)",
-                "Used when Overlay mode or the HyperOS Letterbox Fix toggle is active."
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OrientationMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = draft.orientationMode == mode,
-                        onClick = { draft = draft.copy(orientationMode = mode) },
-                        label = { Text(mode.label) }
-                    )
+            // Orientation Mode (used only in Overlay fallback)
+            if (draft.forceMode == ForceMode.OVERLAY_ONLY || !shizukuReady) {
+                SectionHeader(
+                    "Overlay Orientation",
+                    "Used when running in Overlay fallback mode."
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OrientationMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = draft.orientationMode == mode,
+                            onClick = { draft = draft.copy(orientationMode = mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
                 }
             }
 
@@ -159,7 +173,7 @@ fun ProfileEditorSheet(
             SectionHeader(
                 "UI Scale (DPI): ${draft.dpiScalePercent}%" +
                     if (draft.dpiScalePercent == 100) " (Off • Smoothest)" else "",
-                "Keep at 100% for zero lag. Lower to 80%–90% only if an app's buttons get cut off vertically in landscape."
+                "Keep at 100% for zero lag. Lower to 80%–90% only if an app's buttons clip vertically in landscape."
             )
             Slider(
                 value = draft.dpiScalePercent.toFloat(),
@@ -187,13 +201,6 @@ fun ProfileEditorSheet(
                 subtitle = "Lets non-resizable apps expand cleanly to fill the tablet display.",
                 checked = draft.forceResizable,
                 onCheckedChange = { draft = draft.copy(forceResizable = it) }
-            )
-
-            ToggleRow(
-                title = "Disable Tablet Letterbox (HyperOS Fix)",
-                subtitle = "Turn ON only if this app still shows blurred sidebars after Save & Test. Auto-restores when you leave the app.",
-                checked = draft.disableTabletLetterbox,
-                onCheckedChange = { draft = draft.copy(disableTabletLetterbox = it) }
             )
 
             ToggleRow(
@@ -245,7 +252,7 @@ fun ProfileEditorSheet(
     diagnosticsText?.let { report ->
         AlertDialog(
             onDismissRequest = { diagnosticsText = null },
-            title = { Text("HyperOS & Shizuku Diagnostics") },
+            title = { Text("HyperOS & Android 17 Diagnostics") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),

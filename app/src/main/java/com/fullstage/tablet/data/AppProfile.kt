@@ -6,16 +6,36 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ForceMode(val label: String, val description: String) {
     AUTO_HYBRID(
-        label = "Zero-Lag Native (Auto)",
-        description = "Uses Android's native Shizuku fullscreen with ZERO overlays (full 120Hz/144Hz smoothness). Falls back to overlay only if Shizuku is disconnected."
+        label = "Zero-Lag Shizuku (Auto)",
+        description = "Uses native Shizuku fullscreen strategies with ZERO overlays (full 120Hz smoothness). Falls back to overlay only if Shizuku is disconnected."
     ),
     SHIZUKU_NATIVE(
-        label = "Shizuku Native Only",
-        description = "Applies persistent system fullscreen & orientation overrides via Shizuku with zero runtime overlays."
+        label = "Shizuku Only",
+        description = "Applies Shizuku strategies with zero runtime overlays."
     ),
     OVERLAY_ONLY(
         label = "Overlay Only",
-        description = "Standard mode using an invisible orientation overlay (no Shizuku required)."
+        description = "Standard mode using an orientation overlay (no Shizuku required)."
+    )
+}
+
+@Serializable
+enum class FullscreenStrategy(val label: String, val description: String) {
+    FIXED_ROTATION(
+        label = "Fixed Landscape Lock",
+        description = "Locks display 0 to landscape via `wm fixed-to-user-rotation` + disables tablet letterbox (no overlay). Auto-restores on exit."
+    ),
+    FREEFORM_FULLSCREEN(
+        label = "Freeform Maximize",
+        description = "Launches the app in Freeform mode resized to full landscape screen bounds — bypasses HyperOS & AOSP letterboxing completely."
+    ),
+    LETTERBOX_EXPAND(
+        label = "Expand Letterbox",
+        description = "Widens Android's letterbox style via `cmd window set-letterbox-style` and resets on exit."
+    ),
+    NATIVE_COMPAT(
+        label = "Native Compat Only",
+        description = "Pure Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT` + `miui_embedding_window` flags (zero runtime changes)."
     )
 }
 
@@ -43,6 +63,7 @@ data class AppProfile(
     val packageName: String,
     val enabled: Boolean = false,
     val forceMode: ForceMode = ForceMode.AUTO_HYBRID,
+    val strategy: FullscreenStrategy = FullscreenStrategy.FIXED_ROTATION,
     val orientationMode: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
     /**
      * Percentage of the tablet's base DPI (65..115).
@@ -52,14 +73,9 @@ data class AppProfile(
     val dpiScalePercent: Int = 100,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FULLSCREEN,
     val forceResizable: Boolean = true,
-    /**
-     * Optional HyperOS/MIUI fallback: temporarily sets `wm set-ignore-orientation-request -d 0 false`
-     * with an orientation overlay for stubborn apps that stay pillarboxed even after native overrides.
-     */
     val disableTabletLetterbox: Boolean = false,
     /**
      * Off by default to keep 120Hz/144Hz hardware scanout untouched.
-     * Turn on temporarily while dialing in DPI for a specific app.
      */
     val showFloatingToggle: Boolean = false
 )

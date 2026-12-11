@@ -58,9 +58,9 @@ class AppMonitorAccessibilityService : AccessibilityService() {
 
         val app = application as? FullStageApp ?: return
 
-        // If user returns to FullStage itself, restore normal density/orientation
+        // If user returns to FullStage itself, restore normal state (unless we're mid-launch)
         if (pkg == packageName) {
-            app.forceController.restoreNormalState()
+            app.forceController.onReturnedToFullStage()
             return
         }
 

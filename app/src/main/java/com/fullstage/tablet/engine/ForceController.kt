@@ -1,6 +1,7 @@
 package com.fullstage.tablet.engine
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.fullstage.tablet.data.ActiveSessionState
 import com.fullstage.tablet.data.AppProfile
@@ -40,6 +41,10 @@ class ForceController(
     private var pendingTransitionJob: Job? = null
     private var currentForegroundPackage: String? = null
     private var hasAnyRuntimeOverrideActive: Boolean = false
+    @Volatile
+    private var launchGraceUntilMs: Long = 0L
+    @Volatile
+    private var pendingLaunchPackage: String? = null
     private val pausedPackages = mutableSetOf<String>()
 
     private val floatingOverlay = FloatingControlOverlay(
@@ -48,7 +53,19 @@ class ForceController(
         onAdjustDpi = { delta -> adjustActiveAppDpi(delta) }
     )
 
+    fun onReturnedToFullStage() {
+        if (SystemClock.elapsedRealtime() < launchGraceUntilMs) {
+            Log.d(TAG, "Ignoring FullStage window event during launch grace window")
+            return
+        }
+        currentForegroundPackage = context.packageName
+        restoreNormalState()
+    }
+
     fun onForegroundPackageChanged(packageName: String) {
+        if (SystemClock.elapsedRealtime() < launchGraceUntilMs && packageName != pendingLaunchPackage) {
+            return
+        }
         if (packageName == currentForegroundPackage) return
         currentForegroundPackage = packageName
 
@@ -102,10 +119,14 @@ class ForceController(
      * (either directly in Maximized Freeform mode or via standard intent).
      */
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
+        // Prevent dismissing ProfileEditorSheet from triggering restoreNormalState() before the target app opens
+        pendingLaunchPackage = profile.packageName
+        launchGraceUntilMs = SystemClock.elapsedRealtime() + 3500L
+        currentForegroundPackage = profile.packageName
+
         scope.launch {
             val shizukuReady = shizukuEngine.isReady()
             val useShizuku = shizukuReady && profile.forceMode != ForceMode.OVERLAY_ONLY
-            currentForegroundPackage = profile.packageName
 
             if (useShizuku) {
                 shizukuEngine.applyPersistentFullscreenOverrides(

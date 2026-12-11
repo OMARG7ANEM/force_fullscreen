@@ -58,6 +58,9 @@ class ShizukuEngine(private val context: Context) {
     private var hasLockedFixedRotation: Boolean = false
     private var hasModifiedLetterboxStyle: Boolean = false
 
+    @Volatile
+    private var lastExecutionLog: String = "(no Save & Test run yet)"
+
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShellService::class.java.name)
@@ -225,6 +228,7 @@ class ShizukuEngine(private val context: Context) {
                 add("am compat enable OVERRIDE_ANY_ORIENTATION $packageName")
                 add("am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER $packageName")
                 add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName")
+                add("am compat enable OVERRIDE_SANDBOX_VIEW_BOUNDS_APIS $packageName")
                 add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
                 add("am compat enable OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName")
                 add("cmd miui_embedding_window disable-system-override $packageName 2>/dev/null || true")
@@ -248,15 +252,20 @@ class ShizukuEngine(private val context: Context) {
         return mutex.withLock {
             cacheIgnoreOrientationDefault()
             val landscapeRot = detectLandscapeRotationValue()
-            val cmd = listOf(
-                "wm user-rotation -d 0 lock $landscapeRot",
-                "wm fixed-to-user-rotation -d 0 enabled",
-                "wm set-ignore-orientation-request -d 0 false"
-            ).joinToString("; ")
-            val ok = exec(cmd).isSuccess
+            val r1 = exec("wm user-rotation -d 0 lock $landscapeRot 2>&1")
+            val r2 = exec("wm fixed-to-user-rotation -d 0 enabled 2>&1")
+            val r3 = exec("wm set-ignore-orientation-request -d 0 false 2>&1")
+            val verify = exec("wm fixed-to-user-rotation -d 0 2>&1; wm get-ignore-orientation-request -d 0 2>&1")
+            lastExecutionLog = buildString {
+                appendLine("[Fixed Landscape Lock rot=$landscapeRot]")
+                appendLine("user-rotation: ${r1.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                appendLine("fixed-to-user-rotation: ${r2.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                appendLine("ignore-ori=false: ${r3.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                appendLine("verify: ${verify.getOrElse { it.message ?: "err" }}")
+            }.trim()
             hasLockedFixedRotation = true
             hasChangedIgnoreOrientationRequest = true
-            ok
+            r1.isSuccess || r2.isSuccess
         }
     }
 
@@ -264,7 +273,6 @@ class ShizukuEngine(private val context: Context) {
      * Strategy 2 (FREEFORM_FULLSCREEN):
      * Launches [packageName] in Freeform windowing mode (`--windowingMode 5`) and resizes
      * its task directly to exact full landscape screen dimensions `0 0 W H`.
-     * Completely bypasses fullscreen fixed-orientation letterboxing on HyperOS & Android 17!
      */
     suspend fun launchInMaximizedFreeform(packageName: String): Boolean = withContext(Dispatchers.IO) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext false
@@ -277,36 +285,56 @@ class ShizukuEngine(private val context: Context) {
             ?: return@withContext false
 
         val (landscapeW, landscapeH) = getLandscapeScreenSize()
+        val log = StringBuilder("[Freeform Maximize ${landscapeW}x${landscapeH}]\n")
 
-        exec(
-            "settings put global force_resizable_activities 1; " +
-                "settings put global enable_freeform_support 1; " +
-                "am force-stop $packageName"
+        exec("settings put global force_resizable_activities 1; settings put global enable_freeform_support 1")
+
+        val startRes = exec(
+            "am start -S --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $launchComponent 2>&1"
         )
-        delay(150L)
+        log.appendLine("am start: ${startRes.getOrElse { it.message ?: "err" }}")
 
-        // Launch directly into Freeform windowing mode (5)
-        exec("am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $launchComponent")
-
-        // Wait briefly for the task to appear, then find its taskId and resize to full screen
-        repeat(6) {
-            delay(180L)
+        var resized = false
+        var foundTaskId: Int? = null
+        for (attempt in 1..8) {
+            delay(220L)
             val taskId = findLatestTaskIdForPackage(packageName)
             if (taskId != null) {
-                exec("am task resize $taskId 0 0 $landscapeW $landscapeH")
-                return@withContext true
+                foundTaskId = taskId
+                val r1 = exec("am task resize $taskId 0 0 $landscapeW $landscapeH 2>&1")
+                log.appendLine("taskId=$taskId resize1: ${r1.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                // Second resize after splash/activity transition settles
+                delay(450L)
+                val r2 = exec("am task resize $taskId 0 0 $landscapeW $landscapeH 2>&1")
+                log.appendLine("taskId=$taskId resize2: ${r2.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                resized = true
+                break
             }
         }
-        false
+        if (foundTaskId == null) {
+            val sampleTasks = exec("am stack list 2>&1 | grep -i '$packageName' | head -n 5")
+                .getOrElse { it.message ?: "err" }
+            log.appendLine("taskId NOT FOUND. am stack list match: $sampleTasks")
+        }
+        lastExecutionLog = log.toString().trim()
+        resized
     }
 
     private suspend fun findLatestTaskIdForPackage(packageName: String): Int? {
-        val out = exec("dumpsys activity activities | grep -E 'Task\\{|taskId=' | grep '$packageName' | head -n 5")
+        // Method 1: `am stack list` (cleanest single-line taskId=... output across Android 12–17)
+        val stackOut = exec("am stack list 2>&1 | grep '$packageName' | head -n 5")
             .getOrNull()
             .orEmpty()
-        // Matches `#123` or `taskId=123` or `id=123`
-        val regex = Regex("(?:taskId=|\\bid=|#)(\\d+)")
-        return regex.find(out)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val idRegex = Regex("(?:taskId=|\\bid=|#)(\\d+)")
+        idRegex.find(stackOut)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+
+        // Method 2: `dumpsys activity tasks` (Task{hash #123 ... A=uid:packageName})
+        val tasksOut = exec("dumpsys activity tasks 2>&1 | grep -E 'Task\\{.*$packageName' | head -n 5")
+            .getOrNull()
+            .orEmpty()
+        idRegex.find(tasksOut)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+
+        return null
     }
 
     /**
@@ -426,19 +454,18 @@ class ShizukuEngine(private val context: Context) {
         val letterbox = exec("cmd window get-letterbox-style 2>&1 | head -n 15").getOrElse { "err" }
         val dumpLandscape = exec("cmd miui_embedding_window dump-landscape 2>&1 | head -n 15")
             .getOrElse { "err" }
-        val actDump = exec("dumpsys activity activities | grep -iE '$packageName|mBounds=|inSizeCompat|requestedOrientation|letterbox' | head -n 20")
-            .getOrElse { "err" }
         val (w, h) = getLandscapeScreenSize()
 
         buildString {
             appendLine("Package: $packageName | Landscape: ${w}x${h} (rot=${detectLandscapeRotationValue()})")
+            appendLine("--- Last Save & Test Log ---")
+            appendLine(lastExecutionLog)
+            appendLine("--- Current Display State ---")
             appendLine("fixed-to-user-rotation: ${fixedRot.ifBlank { "empty" }}")
             appendLine("--- get-letterbox-style ---")
-            appendLine(letterbox.take(600).ifBlank { "(empty)" })
+            appendLine(letterbox.take(400).ifBlank { "(empty)" })
             appendLine("--- dump-landscape ---")
-            appendLine(dumpLandscape.take(500).ifBlank { "(empty)" })
-            appendLine("--- activity bounds/compat ---")
-            appendLine(actDump.take(900).ifBlank { "(empty)" })
+            appendLine(dumpLandscape.take(300).ifBlank { "(empty)" })
         }.trim()
     }
 

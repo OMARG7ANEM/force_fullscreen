@@ -80,12 +80,19 @@ class ShizukuEngine(private val context: Context) {
                 shellService = IShellService.Stub.asInterface(service)
                 _status.value = ShizukuStatus.READY
                 Log.i(TAG, "Shizuku ShellService connected")
-                // Safety cleanup on background thread: clear any leftover display rotation lock from older builds
+                // Background setup: clear any leftover display rotation lock AND whitelist FullStage
+                // from Doze/HyperOS background killing so it keeps working even when swiped from Recents.
                 val svc = shellService
+                val pkg = context.packageName
                 Thread {
                     runCatching {
                         svc?.exec(
-                            "wm fixed-to-user-rotation -d 0 default 2>/dev/null; wm user-rotation -d 0 free 2>/dev/null"
+                            "wm fixed-to-user-rotation -d 0 default 2>/dev/null; " +
+                                "wm user-rotation -d 0 free 2>/dev/null; " +
+                                "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
+                                "am set-standby-bucket $pkg active 2>/dev/null; " +
+                                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
+                                "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null"
                         )
                     }
                 }.start()
@@ -341,6 +348,25 @@ class ShizukuEngine(private val context: Context) {
             isLandNow
         } else {
             !isLandNow
+        }
+    }
+
+    /**
+     * Synchronous rotation unlock for process teardown / service destroy hooks
+     * so rotation is NEVER left locked if the OS stops the service.
+     */
+    fun forceUnlockRotationBlocking() {
+        val svc = shellService
+        val restoreAccel = originalAccelerometerRotation ?: "1"
+        hasLockedFixedRotation = false
+        currentLockedRotation = null
+        if (svc == null) return
+        runCatching {
+            svc.exec(
+                "wm fixed-to-user-rotation -d 0 default; " +
+                    "wm user-rotation -d 0 free; " +
+                    "settings put system accelerometer_rotation $restoreAccel"
+            )
         }
     }
 

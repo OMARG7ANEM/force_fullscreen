@@ -74,7 +74,7 @@ data class AppProfile(
     val enabled: Boolean = false,
     val forceMode: ForceMode = ForceMode.AUTO_HYBRID,
     val strategy: FullscreenStrategy = FullscreenStrategy.HYPEROS_NATIVE,
-    val orientationMode: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
+    val orientationMode: OrientationMode = OrientationMode.FULL_SENSOR,
     /**
      * Percentage of the tablet's base DPI (65..115).
      * Default 100% = untouched (zero wm density transitions = zero lag).

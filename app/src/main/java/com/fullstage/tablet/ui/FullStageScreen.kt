@@ -75,7 +75,8 @@ import kotlinx.coroutines.launch
 fun FullStageScreen(
     viewModel: MainViewModel,
     onOpenOverlaySettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestIgnoreBatteryOptimizations: () -> Unit
 ) {
     val profiles by viewModel.profiles.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -196,7 +197,8 @@ fun FullStageScreen(
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
                     onShowShizukuGuide = { showShizukuGuide = true },
                     onOpenOverlaySettings = onOpenOverlaySettings,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
                 )
             }
 
@@ -360,7 +362,8 @@ private fun EngineStatusCard(
     onRequestShizuku: () -> Unit,
     onShowShizukuGuide: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestIgnoreBatteryOptimizations: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -447,6 +450,27 @@ private fun EngineStatusCard(
                     leadingIcon = {
                         Icon(
                             imageVector = if (permissions.overlayGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+
+                // Background Keep-Alive chip
+                AssistChip(
+                    onClick = onRequestIgnoreBatteryOptimizations,
+                    label = {
+                        Text(
+                            if (permissions.batteryUnrestricted) {
+                                "Keep Alive: Protected"
+                            } else {
+                                "Protect Background"
+                            }
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (permissions.batteryUnrestricted) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )

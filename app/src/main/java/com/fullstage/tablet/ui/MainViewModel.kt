@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,7 +30,8 @@ data class InstalledApp(
 
 data class PermissionState(
     val overlayGranted: Boolean = false,
-    val accessibilityEnabled: Boolean = false
+    val accessibilityEnabled: Boolean = false,
+    val batteryUnrestricted: Boolean = false
 )
 
 enum class AppFilterTab(val label: String) {
@@ -71,9 +73,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSystemState() {
         shizukuEngine.refreshStatus()
+        val pm = app.getSystemService(PowerManager::class.java)
+        val batteryOk = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: false
         _permissions.value = PermissionState(
             overlayGranted = Settings.canDrawOverlays(app),
-            accessibilityEnabled = AppMonitorAccessibilityService.isEnabledInSettings(app)
+            accessibilityEnabled = AppMonitorAccessibilityService.isEnabledInSettings(app),
+            batteryUnrestricted = batteryOk
         )
     }
 

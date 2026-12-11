@@ -45,6 +45,13 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         isRunning = true
         refreshImePackages()
+        val app = application as? FullStageApp
+        if (app != null) {
+            app.shizukuEngine.refreshStatus()
+            if (app.repository.settings.value.masterEnabled) {
+                FullStageKeepAliveService.start(this)
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -68,18 +75,18 @@ class AppMonitorAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        (application as? FullStageApp)?.forceController?.restoreNormalState()
+        (application as? FullStageApp)?.forceController?.restoreNormalState(forceUnlock = true)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
-        (application as? FullStageApp)?.forceController?.restoreNormalState()
+        (application as? FullStageApp)?.forceController?.restoreNormalStateSync()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isRunning = false
-        (application as? FullStageApp)?.forceController?.restoreNormalState()
+        (application as? FullStageApp)?.forceController?.restoreNormalStateSync()
         super.onDestroy()
     }
 

@@ -1,5 +1,6 @@
 package com.fullstage.tablet
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -8,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.fullstage.tablet.service.FullStageKeepAliveService
 import com.fullstage.tablet.ui.FullStageScreen
 import com.fullstage.tablet.ui.MainViewModel
 import com.fullstage.tablet.ui.theme.FullStageTheme
@@ -19,12 +21,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if ((application as? FullStageApp)?.repository?.settings?.value?.masterEnabled != false) {
+            FullStageKeepAliveService.start(this)
+        }
         setContent {
             FullStageTheme {
                 FullStageScreen(
                     viewModel = viewModel,
                     onOpenOverlaySettings = { openOverlayPermissionSettings() },
-                    onOpenAccessibilitySettings = { openAccessibilitySettings() }
+                    onOpenAccessibilitySettings = { openAccessibilitySettings() },
+                    onRequestIgnoreBatteryOptimizations = { openIgnoreBatteryOptimizations() }
                 )
             }
         }
@@ -34,6 +40,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSystemState()
         viewModel.forceController.onReturnedToFullStage()
+        if ((application as? FullStageApp)?.repository?.settings?.value?.masterEnabled == true) {
+            FullStageKeepAliveService.start(this)
+        }
     }
 
     private fun openOverlayPermissionSettings() {
@@ -46,5 +55,20 @@ class MainActivity : ComponentActivity() {
 
     private fun openAccessibilitySettings() {
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openIgnoreBatteryOptimizations() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
     }
 }

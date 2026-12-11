@@ -10,6 +10,7 @@ import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.data.ProfileRepository
 import com.fullstage.tablet.data.ShizukuStatus
+import com.fullstage.tablet.service.FullStageKeepAliveService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -293,8 +294,10 @@ class ForceController(
             }
 
             if (!enabled) {
+                FullStageKeepAliveService.stop(context)
                 restoreNormalState(forceUnlock = true)
             } else {
+                FullStageKeepAliveService.start(context)
                 val activePkg = currentForegroundPackage ?: return@launch
                 val profile = repository.getProfile(activePkg)
                 if (profile != null && profile.enabled) {
@@ -438,6 +441,9 @@ class ForceController(
         val needsDpiChange = useShizuku && profile.dpiScalePercent != 100
         val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
 
+        // Set runtime active flag BEFORE starting SensorRotationTracker so sensor callbacks never get skipped
+        hasAnyRuntimeOverrideActive = needsOverlay || needsLandscapeLock || needsDpiChange || showPill
+
         var appliedDpi: Int? = null
         var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
 
@@ -490,6 +496,14 @@ class ForceController(
             baseDpi = baseDpi,
             currentDpiScalePercent = profile.dpiScalePercent
         )
+    }
+
+    fun restoreNormalStateSync() {
+        sensorRotationTracker.stop()
+        overlayEngine.clear()
+        floatingOverlay.hide()
+        shizukuEngine.forceUnlockRotationBlocking()
+        hasAnyRuntimeOverrideActive = false
     }
 
     fun restoreNormalState(forceUnlock: Boolean = false) {

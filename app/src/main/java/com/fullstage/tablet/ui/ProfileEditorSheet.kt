@@ -56,11 +56,14 @@ fun ProfileEditorSheet(
     onReset: () -> Unit,
     onLaunchTest: (AppProfile) -> Unit,
     onRunDiagnostics: suspend (String) -> String,
-    onRunMiuiTest: suspend (String, String) -> String
+    onRunMiuiTest: suspend (String, String) -> String,
+    onRunConsole: suspend (String) -> String,
+    onDiscoverHyperOs: suspend (String) -> String
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember(initialProfile) { mutableStateOf(initialProfile) }
     var diagnosticsText by remember { mutableStateOf<String?>(null) }
+    var showConsole by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
@@ -212,7 +215,7 @@ fun ProfileEditorSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Actions
+            // Secondary actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -231,7 +234,18 @@ fun ProfileEditorSheet(
                     ) {
                         Text("Diagnostics")
                     }
+                    TextButton(onClick = { showConsole = true }) {
+                        Text("Console")
+                    }
                 }
+            }
+
+            // Primary actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Spacer(modifier = Modifier.weight(1f))
                 OutlinedButton(
                     onClick = {
@@ -247,6 +261,15 @@ fun ProfileEditorSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showConsole) {
+        ConsoleDialog(
+            packageName = appInfo.packageName,
+            onRunCommand = onRunConsole,
+            onDiscover = onDiscoverHyperOs,
+            onDismiss = { showConsole = false }
+        )
     }
 
     diagnosticsText?.let { report ->

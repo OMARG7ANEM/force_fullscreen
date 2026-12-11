@@ -263,6 +263,12 @@ fun FullStageScreen(
             },
             onRunMiuiTest = { pkg, args ->
                 viewModel.runMiuiTest(pkg, args)
+            },
+            onRunConsole = { cmd ->
+                viewModel.shizukuEngine.runConsoleCommand(cmd)
+            },
+            onDiscoverHyperOs = { pkg ->
+                viewModel.shizukuEngine.discoverHyperOs(pkg)
             }
         )
     }

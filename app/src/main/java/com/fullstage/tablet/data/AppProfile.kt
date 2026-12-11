@@ -23,7 +23,7 @@ enum class ForceMode(val label: String, val description: String) {
 enum class FullscreenStrategy(val label: String, val description: String) {
     FIXED_ROTATION(
         label = "Fixed Landscape Lock",
-        description = "Locks display 0 to landscape via `wm fixed-to-user-rotation` + disables tablet letterbox (no overlay). Auto-restores on exit."
+        description = "Locks rotation + disables tablet letterbox. NOTE: HyperOS force-reverts the letterbox setting, so this usually has no effect on Xiaomi tablets."
     ),
     FREEFORM_FULLSCREEN(
         label = "Freeform Maximize",
@@ -63,7 +63,7 @@ data class AppProfile(
     val packageName: String,
     val enabled: Boolean = false,
     val forceMode: ForceMode = ForceMode.AUTO_HYBRID,
-    val strategy: FullscreenStrategy = FullscreenStrategy.FIXED_ROTATION,
+    val strategy: FullscreenStrategy = FullscreenStrategy.FREEFORM_FULLSCREEN,
     val orientationMode: OrientationMode = OrientationMode.SENSOR_LANDSCAPE,
     /**
      * Percentage of the tablet's base DPI (65..115).

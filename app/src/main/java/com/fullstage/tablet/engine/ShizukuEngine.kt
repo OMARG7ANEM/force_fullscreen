@@ -439,6 +439,55 @@ class ShizukuEngine(private val context: Context) {
         return max(bounds.width(), bounds.height()) to min(bounds.width(), bounds.height())
     }
 
+    /**
+     * Runs an arbitrary user-entered shell command via Shizuku and returns raw output
+     * (including non-zero exit codes) for the in-app console.
+     */
+    suspend fun runConsoleCommand(command: String): String = withContext(Dispatchers.IO) {
+        val svc = shellService ?: return@withContext "Shizuku not connected"
+        val raw = runCatching { svc.exec("{ $command ; } 2>&1") }
+            .getOrElse { "ERR:-9:${it.message}" } ?: "ERR:-3:null"
+        when {
+            raw.startsWith("OK:") -> raw.removePrefix("OK:").ifBlank { "(no output)" }
+            raw.startsWith("ERR:") -> {
+                val body = raw.removePrefix("ERR:")
+                "[exit ${body.substringBefore(':')}] " + body.substringAfter(':').ifBlank { "(no output)" }
+            }
+            else -> raw
+        }
+    }
+
+    /**
+     * Discovers where HyperOS stores its per-app landscape/fullscreen list and whether
+     * ignoreOrientationRequest is being force-reverted by the system.
+     */
+    suspend fun discoverHyperOs(packageName: String): String {
+        if (!SAFE_PKG_REGEX.matches(packageName)) return "Invalid package"
+        val pattern = "landscape|adapt|fixed|orient|aspect|embed|fullscreen|ratio|magic"
+        val checks = listOf(
+            "ignoreOri revert test" to
+                "wm set-ignore-orientation-request -d 0 false; sleep 1; wm get-ignore-orientation-request -d 0; wm set-ignore-orientation-request -d 0 true",
+            "settings secure" to "settings list secure | grep -iE '$pattern' | head -n 25",
+            "settings system" to "settings list system | grep -iE '$pattern' | head -n 25",
+            "settings global" to "settings list global | grep -iE '$pattern' | head -n 25",
+            "dump-selfAdaption" to "cmd miui_embedding_window dump-selfAdaption | head -n 20",
+            "dump-landscape" to "cmd miui_embedding_window dump-landscape | head -n 20",
+            "sample rule (linkedin)" to "cmd miui_embedding_window list com.linkedin.android",
+            "Settings landscape/aspect activities" to
+                "dumpsys package com.android.settings | grep -iE 'landscape|aspect|fullscreen|ratio' | head -n 15",
+            "freeform flags" to
+                "settings get global enable_freeform_support; settings get global force_resizable_activities",
+            "app task" to "am stack list | grep -i '$packageName' | head -n 3"
+        )
+        return buildString {
+            appendLine("Package: $packageName")
+            for ((label, cmd) in checks) {
+                appendLine("=== $label ===")
+                appendLine(runConsoleCommand(cmd).take(1200))
+            }
+        }.trim()
+    }
+
     suspend fun runMiuiEmbeddingCommand(args: String): String = withContext(Dispatchers.IO) {
         if (!isReady()) return@withContext "Shizuku not connected"
         exec("cmd miui_embedding_window $args 2>&1")

@@ -260,6 +260,9 @@ fun FullStageScreen(
             },
             onRunDiagnostics = { pkg ->
                 viewModel.runDiagnostics(pkg)
+            },
+            onRunMiuiTest = { pkg, args ->
+                viewModel.runMiuiTest(pkg, args)
             }
         )
     }

@@ -128,6 +128,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return forceController.runDiagnostics(packageName)
     }
 
+    suspend fun runMiuiTest(packageName: String, args: String): String {
+        return forceController.runMiuiCommandAndRelaunch(packageName, args)
+    }
+
     fun saveAndLaunchApp(profile: AppProfile) {
         viewModelScope.launch {
             repository.saveProfile(profile)

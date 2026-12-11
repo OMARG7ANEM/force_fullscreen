@@ -12,11 +12,10 @@ import android.view.WindowManager
 import com.fullstage.tablet.data.OrientationMode
 
 /**
- * Lightweight orientation-forcing overlay.
- * Uses a 1x1 pixel, alpha=0.01f, non-drawing, non-touchable, non-focusable window at (0,0):
- * - Non-zero 1x1 surface ensures Android 12–16 WindowManagerService (DisplayContent) actually
- *   honors `screenOrientation` instead of skipping a 0x0 window.
- * - 1x1 + alpha=0.01f never triggers Android 12+ untrusted-touch blocking and has zero GPU cost.
+ * Orientation-forcing overlay compatible with Android 12–16 WindowManagerService.
+ * Uses MATCH_PARENT x MATCH_PARENT so DisplayContent actually honors `screenOrientation`,
+ * with `alpha = 0.01f` (well under Android 12+'s 0.8f untrusted-touch limit so ALL touches
+ * pass straight through) and `setWillNotDraw(true)` (completely invisible, zero GPU draw).
  */
 class OverlayEngine(private val context: Context) {
 
@@ -41,8 +40,8 @@ class OverlayEngine(private val context: Context) {
         mainHandler.post {
             try {
                 val params = WindowManager.LayoutParams(
-                    1,
-                    1,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -51,8 +50,6 @@ class OverlayEngine(private val context: Context) {
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    x = 0
-                    y = 0
                     alpha = 0.01f
                     screenOrientation = mode.activityInfoOrientation
                 }

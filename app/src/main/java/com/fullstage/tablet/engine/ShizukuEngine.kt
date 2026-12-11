@@ -197,28 +197,29 @@ class ShizukuEngine(private val context: Context) {
         forceResizable: Boolean
     ): String = withContext(Dispatchers.IO) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
-        val svc = shellService ?: return@withContext "Shizuku not connected"
+        if (shellService == null) return@withContext "Shizuku not connected"
 
-        val report = StringBuilder()
-
-        // 1. Official Android 14+ per-app aspect ratio via IPackageManager binder
-        val apiResult = runCatching {
-            svc.setUserMinAspectRatio(packageName, mode.androidApiValue)
-        }.getOrElse { "ERR:${it.message}" }
-        report.appendLine("IPackageManager.setUserMinAspectRatio(${mode.androidApiValue}): $apiResult")
-
-        // 2. Single batched shell command for am compat + global force_resizable_activities
         val batchCmd = if (mode == AspectRatioMode.UNSET) {
             listOf(
+                "am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName",
                 "am compat reset FORCE_RESIZE_APP $packageName",
                 "am compat reset OVERRIDE_ANY_ORIENTATION $packageName",
                 "am compat reset OVERRIDE_ANY_ORIENTATION_TO_USER $packageName",
                 "am compat reset OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName",
                 "am compat reset OVERRIDE_MIN_ASPECT_RATIO $packageName",
-                "am compat reset OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName"
+                "am compat reset OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName",
+                "cmd miui_embedding_window clear-fixedOri $packageName 2>/dev/null || true"
             ).joinToString("; ")
         } else {
+            val miuiScale = when (mode) {
+                AspectRatioMode.FULLSCREEN -> 0
+                AspectRatioMode.RATIO_16_9 -> 1
+                AspectRatioMode.RATIO_4_3 -> 2
+                AspectRatioMode.UNSET -> 0
+            }
             buildList {
+                // Android 16/17 native large-screen adaptive override (ignores orientation & aspect locks!)
+                add("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName")
                 if (forceResizable) {
                     add("settings put global force_resizable_activities 1")
                     add("am compat enable FORCE_RESIZE_APP $packageName")
@@ -228,46 +229,57 @@ class ShizukuEngine(private val context: Context) {
                 add("am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION $packageName")
                 add("am compat disable OVERRIDE_MIN_ASPECT_RATIO $packageName")
                 add("am compat enable OVERRIDE_MIN_ASPECT_RATIO_EXCLUDE_PORTRAIT_APP $packageName")
+                // Xiaomi HyperOS native embedding/size-compat hooks (safe no-op on non-Xiaomi devices)
+                add("cmd miui_embedding_window disable-system-override $packageName 2>/dev/null || true")
+                add("cmd miui_embedding_window disable $packageName 2>/dev/null || true")
+                add("cmd miui_embedding_window set-scale $packageName $miuiScale 2>/dev/null || true")
             }.joinToString("; ")
         }
 
-        val compatRes = exec(batchCmd)
-        report.appendLine("am compat batch: ${compatRes.getOrElse { it.message }}")
-        report.toString().trim()
+        val res = exec(batchCmd)
+        "Persistent batch: ${res.getOrElse { it.message }}"
     }
 
     /**
-     * Collects diagnostic info for [packageName] so the user can see exact device/HyperOS
-     * override states if an OEM ROM restricts a specific app.
+     * Runs a safe `cmd miui_embedding_window <args>` command for live HyperOS testing.
+     */
+    suspend fun runMiuiEmbeddingCommand(args: String): String = withContext(Dispatchers.IO) {
+        if (!isReady()) return@withContext "Shizuku not connected"
+        exec("cmd miui_embedding_window $args 2>&1")
+            .getOrElse { it.message ?: "error" }
+            .ifBlank { "(ok, empty output)" }
+    }
+
+    /**
+     * Collects full Xiaomi HyperOS `miui_embedding_window` syntax, package state,
+     * and sample rules so we can see exact fixedOri / scale behavior.
      */
     suspend fun runDiagnostics(packageName: String): String = withContext(Dispatchers.IO) {
         if (!SAFE_PKG_REGEX.matches(packageName)) return@withContext "Invalid package"
-        val svc = shellService ?: return@withContext "Shizuku not connected"
+        if (shellService == null) return@withContext "Shizuku not connected"
 
-        val setRes = runCatching { svc.setUserMinAspectRatio(packageName, 6) }
-            .getOrElse { "EXC:${it.message}" }
-        val ratio = runCatching { svc.getUserMinAspectRatio(packageName) }.getOrDefault(-1)
-        val ignoreOri = exec("wm get-ignore-orientation-request -d 0").getOrElse { it.message ?: "err" }
-        val miuiCmdHelp = exec("cmd miui_embedding_window help 2>&1 || cmd miui_embedding_window 2>&1")
+        val universalCompat = exec("am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT $packageName 2>&1")
             .getOrElse { it.message ?: "err" }
-        val miuiMethods = runCatching { svc.inspectMiuiEmbeddingService() }
-            .getOrElse { "ERR:${it.message}" }
-        val miuiDump = exec("dumpsys miui_embedding_window | grep -iE '$packageName|fixedOri|ratio|compat|embedded' | head -n 15")
-            .getOrElse { "" }
+        val helpTail = exec("cmd miui_embedding_window help 2>&1 | tail -n 20")
+            .getOrElse { it.message ?: "err" }
+        val fixedOriUsage = exec("cmd miui_embedding_window set-fixedOri 2>&1")
+            .getOrElse { it.message ?: "err" }
+        val pkgState = exec("cmd miui_embedding_window list $packageName 2>&1")
+            .getOrElse { it.message ?: "err" }
+        val sampleRules = exec("cmd miui_embedding_window list 2>&1 | head -n 20")
+            .getOrElse { it.message ?: "err" }
 
         buildString {
             appendLine("Package: $packageName")
-            appendLine("setUserMinAspectRatio(6): $setRes")
-            appendLine("getUserMinAspectRatio: $ratio")
-            appendLine("ignoreOri: ${ignoreOri.ifBlank { "empty" }}")
-            appendLine("--- cmd miui_embedding_window ---")
-            appendLine(miuiCmdHelp.take(700).ifBlank { "(empty)" })
-            appendLine("--- IMiuiEmbeddingWindow ---")
-            appendLine(miuiMethods.take(700))
-            if (miuiDump.isNotBlank()) {
-                appendLine("--- dumpsys miui_embedding_window ---")
-                appendLine(miuiDump.take(500))
-            }
+            appendLine("UNIVERSAL_RESIZABLE_BY_DEFAULT: ${universalCompat.ifBlank { "OK" }}")
+            appendLine("--- set-fixedOri usage ---")
+            appendLine(fixedOriUsage.ifBlank { "(empty)" })
+            appendLine("--- list $packageName ---")
+            appendLine(pkgState.ifBlank { "(empty)" })
+            appendLine("--- help (tail) ---")
+            appendLine(helpTail.ifBlank { "(empty)" })
+            appendLine("--- sample rules ---")
+            appendLine(sampleRules.take(1000).ifBlank { "(empty)" })
         }.trim()
     }
 

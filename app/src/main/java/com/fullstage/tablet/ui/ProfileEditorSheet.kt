@@ -54,7 +54,8 @@ fun ProfileEditorSheet(
     onSave: (AppProfile) -> Unit,
     onReset: () -> Unit,
     onLaunchTest: (AppProfile) -> Unit,
-    onRunDiagnostics: suspend (String) -> String
+    onRunDiagnostics: suspend (String) -> String,
+    onRunMiuiTest: suspend (String, String) -> String
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember(initialProfile) { mutableStateOf(initialProfile) }
@@ -244,9 +245,34 @@ fun ProfileEditorSheet(
     diagnosticsText?.let { report ->
         AlertDialog(
             onDismissRequest = { diagnosticsText = null },
-            title = { Text("Shizuku Diagnostics") },
+            title = { Text("HyperOS & Shizuku Diagnostics") },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "Scale 0" to "set-scale ${appInfo.packageName} 0",
+                            "Scale 1" to "set-scale ${appInfo.packageName} 1",
+                            "Scale 2" to "set-scale ${appInfo.packageName} 2",
+                            "No Sys Override" to "disable-system-override ${appInfo.packageName}"
+                        ).forEach { (label, cmd) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    scope.launch {
+                                        val out = onRunMiuiTest(appInfo.packageName, cmd)
+                                        diagnosticsText = "$ $cmd\n$out\n\n$report"
+                                    }
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                     Text(
                         text = report,
                         style = MaterialTheme.typography.bodySmall,

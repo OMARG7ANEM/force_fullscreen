@@ -151,6 +151,12 @@ class ForceController(
         return shizukuEngine.runDiagnostics(packageName)
     }
 
+    suspend fun runMiuiCommandAndRelaunch(packageName: String, args: String): String {
+        val output = shizukuEngine.runMiuiEmbeddingCommand(args)
+        shizukuEngine.forceStopApp(packageName)
+        return output
+    }
+
     fun setMasterEnabled(enabled: Boolean) {
         scope.launch {
             repository.updateSettings { it.copy(masterEnabled = enabled) }

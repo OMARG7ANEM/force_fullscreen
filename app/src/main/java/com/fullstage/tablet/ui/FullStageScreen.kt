@@ -1,5 +1,7 @@
 package com.fullstage.tablet.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -34,11 +37,15 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,8 +65,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.fullstage.tablet.BuildConfig
 import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.ShizukuStatus
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +88,39 @@ fun FullStageScreen(
 
     var editingApp by remember { mutableStateOf<InstalledApp?>(null) }
     var showShizukuGuide by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = viewModel.exportBackupToUri(uri)
+                val msg = res.fold(
+                    onSuccess = { count -> "Exported $count app profile(s) to backup." },
+                    onFailure = { err -> "Export failed: ${err.message}" }
+                )
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = viewModel.importBackupFromUri(uri)
+                val msg = res.fold(
+                    onSuccess = { count -> "Restored $count app profile(s) and synced rules." },
+                    onFailure = { err -> "Restore failed: ${err.message}" }
+                )
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
 
     val filteredApps = remember(installedApps, profiles, searchQuery, filterTab) {
         val q = searchQuery.trim().lowercase()
@@ -101,6 +144,7 @@ fun FullStageScreen(
     val enabledCount = remember(profiles) { profiles.values.count { it.enabled } }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -120,6 +164,9 @@ fun FullStageScreen(
                 actions = {
                     IconButton(onClick = { viewModel.refreshSystemState() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh status")
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(Icons.Default.Tune, contentDescription = "FullStage settings & backup")
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -245,6 +292,7 @@ fun FullStageScreen(
             appInfo = target,
             initialProfile = initial,
             shizukuReady = shizukuStatus == ShizukuStatus.READY,
+            developerToolsEnabled = settings.developerToolsEnabled,
             onDismiss = { editingApp = null },
             onSave = { updated ->
                 viewModel.saveProfile(updated)
@@ -270,6 +318,23 @@ fun FullStageScreen(
             onDiscoverHyperOs = { pkg ->
                 viewModel.shizukuEngine.discoverHyperOs(pkg)
             }
+        )
+    }
+
+    if (showSettingsDialog) {
+        FullStageSettingsDialog(
+            developerToolsEnabled = settings.developerToolsEnabled,
+            profileCount = profiles.size,
+            onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
+            onExportBackup = {
+                showSettingsDialog = false
+                exportLauncher.launch("fullstage-backup.json")
+            },
+            onImportBackup = {
+                showSettingsDialog = false
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onDismiss = { showSettingsDialog = false }
         )
     }
 
@@ -479,6 +544,84 @@ private fun AppRowCard(
             )
         }
     }
+}
+
+@Composable
+private fun FullStageSettingsDialog(
+    developerToolsEnabled: Boolean,
+    profileCount: Int,
+    onToggleDeveloperTools: (Boolean) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("FullStage Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = "Backup & Restore ($profileCount saved profile(s))",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Export JSON")
+                    }
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Import JSON")
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Developer Tools",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Show Diagnostics & Shizuku Console buttons inside app profile sheets.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = developerToolsEnabled,
+                        onCheckedChange = onToggleDeveloperTools
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "FullStage v${BuildConfig.VERSION_NAME} • Tip: Add both 'FullStage' and 'Rotate Now' tiles to Quick Settings for 1-tap control.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable

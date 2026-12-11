@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -86,6 +87,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMasterEnabled(enabled: Boolean) {
         forceController.setMasterEnabled(enabled)
+    }
+
+    fun setDeveloperToolsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(developerToolsEnabled = enabled) }
+        }
+    }
+
+    suspend fun exportBackupToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = repository.exportBackupJson()
+            val stream = app.contentResolver.openOutputStream(uri)
+                ?: error("Could not open file for writing")
+            stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(payload)
+            }
+            repository.profiles.value.size
+        }
+    }
+
+    suspend fun importBackupFromUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            val stream = app.contentResolver.openInputStream(uri)
+                ?: error("Could not open backup file")
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrElse { return@withContext Result.failure(it) }
+
+        repository.importBackupJson(raw).onSuccess {
+            forceController.syncAllEnabledProfiles()
+        }
     }
 
     fun requestShizukuPermission() {

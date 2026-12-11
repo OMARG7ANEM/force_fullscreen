@@ -31,6 +31,12 @@ class ProfileRepository(context: Context) {
         encodeDefaults = true
     }
 
+    private val prettyJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+    }
+
     private val keyProfiles = stringPreferencesKey("app_profiles_json")
     private val keySettings = stringPreferencesKey("global_settings_json")
 
@@ -125,5 +131,34 @@ class ProfileRepository(context: Context) {
         dataStore.edit { prefs ->
             prefs[keySettings] = json.encodeToString(updated)
         }
+    }
+
+    fun exportBackupJson(): String {
+        val backup = FullStageBackup(
+            version = 1,
+            settings = _settings.value,
+            profiles = _profiles.value
+        )
+        return prettyJson.encodeToString(backup)
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<Int> = runCatching {
+        val parsed = json.decodeFromString<FullStageBackup>(rawJson)
+        val migratedProfiles = parsed.profiles.mapValues { (_, profile) ->
+            if (profile.strategy == FullscreenStrategy.FIXED_ROTATION ||
+                profile.strategy == FullscreenStrategy.LETTERBOX_EXPAND
+            ) {
+                profile.copy(strategy = FullscreenStrategy.HYPEROS_NATIVE)
+            } else {
+                profile
+            }
+        }
+        _profiles.value = migratedProfiles
+        _settings.value = parsed.settings
+        dataStore.edit { prefs ->
+            prefs[keyProfiles] = json.encodeToString(migratedProfiles)
+            prefs[keySettings] = json.encodeToString(parsed.settings)
+        }
+        migratedProfiles.size
     }
 }

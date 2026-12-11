@@ -24,10 +24,10 @@
     <application
         android:name=".FullStageApp"
         android:allowBackup="true"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:resizeableActivity="true"
-        android:roundIcon="@drawable/ic_launcher_foreground"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.FullStage">
 
@@ -71,6 +71,21 @@
             android:exported="true"
             android:icon="@drawable/ic_tile_fullscreen"
             android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Quick Settings Tile for zero-overlay 1-tap Landscape <-> Portrait flip -->
+        <service
+            android:name=".service.RotateNowTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_rotate"
+            android:label="@string/tile_rotate_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

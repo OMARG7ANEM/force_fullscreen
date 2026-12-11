@@ -51,6 +51,7 @@ fun ProfileEditorSheet(
     appInfo: InstalledApp,
     initialProfile: AppProfile,
     shizukuReady: Boolean,
+    developerToolsEnabled: Boolean,
     onDismiss: () -> Unit,
     onSave: (AppProfile) -> Unit,
     onReset: () -> Unit,
@@ -211,16 +212,13 @@ fun ProfileEditorSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Secondary actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onReset) {
-                    Text("Reset")
-                }
-                if (shizukuReady) {
+            // Developer tools row (only shown when Developer Tools is enabled in FullStage Settings)
+            if (shizukuReady && developerToolsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     TextButton(
                         onClick = {
                             scope.launch {
@@ -242,6 +240,9 @@ fun ProfileEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TextButton(onClick = onReset) {
+                    Text("Reset")
+                }
                 Spacer(modifier = Modifier.weight(1f))
                 OutlinedButton(
                     onClick = {

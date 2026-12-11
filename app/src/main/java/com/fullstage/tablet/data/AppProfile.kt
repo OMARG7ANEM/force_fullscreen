@@ -101,7 +101,15 @@ data class GlobalSettings(
     val masterEnabled: Boolean = true,
     val defaultDpiScalePercent: Int = 100,
     val restoreDelayMs: Long = 250L,
-    val floatingBubbleEnabled: Boolean = true
+    val floatingBubbleEnabled: Boolean = true,
+    val developerToolsEnabled: Boolean = false
+)
+
+@Serializable
+data class FullStageBackup(
+    val version: Int = 1,
+    val settings: GlobalSettings = GlobalSettings(),
+    val profiles: Map<String, AppProfile> = emptyMap()
 )
 
 enum class ShizukuStatus {

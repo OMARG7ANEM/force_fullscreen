@@ -254,6 +254,25 @@ class ForceController(
         return output
     }
 
+    fun syncAllEnabledProfiles() {
+        scope.launch {
+            if (!shizukuEngine.isReady()) return@launch
+            val masterOn = repository.settings.value.masterEnabled
+            val profiles = repository.profiles.value.values.filter {
+                it.forceMode != ForceMode.OVERLAY_ONLY
+            }
+            for (profile in profiles) {
+                val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                shizukuEngine.applyPersistentFullscreenOverrides(
+                    packageName = profile.packageName,
+                    enabled = masterOn && profile.enabled,
+                    useHyperOsNative = useHyperOs,
+                    forceResizable = profile.forceResizable
+                )
+            }
+        }
+    }
+
     fun setMasterEnabled(enabled: Boolean) {
         scope.launch {
             repository.updateSettings { it.copy(masterEnabled = enabled) }

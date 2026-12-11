@@ -338,6 +338,21 @@ class ShizukuEngine(private val context: Context) {
         return wm.defaultDisplay?.rotation ?: Surface.ROTATION_0
     }
 
+    /**
+     * Queries Android's ActivityManager for the REAL top resumed foreground app package.
+     * Prevents transient Xiaomi overlays, toasts, gesture bars, or in-app webviews from
+     * tricking FullStage into thinking the user exited a forced app.
+     */
+    suspend fun getTopResumedPackage(): String? = withContext(Dispatchers.IO) {
+        if (!isReady()) return@withContext null
+        val out = exec(
+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 4"
+        ).getOrNull().orEmpty()
+        // Format: topResumedActivity=ActivityRecord{abc u0 com.fiverr.fiverr/.ui.activity.MainActivity t123}
+        val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
+        regex.find(out)?.groupValues?.getOrNull(1)
+    }
+
     private fun isNaturalOrientationPortrait(): Boolean {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val bounds = wm.currentWindowMetrics.bounds

@@ -26,6 +26,13 @@ class AppMonitorAccessibilityService : AccessibilityService() {
             "com.google.android.permissioncontroller",
             "com.android.permissioncontroller",
             "com.android.packageinstaller",
+            "com.miui.securitycenter",
+            "com.miui.contentcatcher",
+            "com.miui.freeform",
+            "com.xiaomi.joyose",
+            "com.google.android.gms",
+            "com.google.android.webview",
+            "com.android.webview",
             "android"
         )
 

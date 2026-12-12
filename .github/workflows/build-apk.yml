@@ -65,10 +65,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%B)
+          NOTES=$(printf "Minified Release APK (%s) — direct install, no ZIP required.\n\n**Changes in %s:**\n%s\n" "$APK_NAME" "$VERSION" "$COMMIT_MSG")
           gh release create "$VERSION" "$APK_NAME" \
             --title "FullStage $VERSION" \
             --latest \
-            --notes "Minified Release APK ($APK_NAME) — direct install, no ZIP required.
-
-**Changes in $VERSION:**
-$COMMIT_MSG"
+            --notes "$NOTES"

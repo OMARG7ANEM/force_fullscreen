@@ -29,6 +29,7 @@ class FullStageKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 1001
 
         const val ACTION_START = "com.fullstage.tablet.action.KEEP_ALIVE_START"
+        const val ACTION_REFRESH = "com.fullstage.tablet.action.KEEP_ALIVE_REFRESH"
         const val ACTION_ROTATE_NOW = "com.fullstage.tablet.action.ROTATE_NOW"
         const val ACTION_TOGGLE_PAUSE = "com.fullstage.tablet.action.TOGGLE_PAUSE"
 
@@ -44,6 +45,16 @@ class FullStageKeepAliveService : Service() {
                 context.applicationContext.startForegroundService(intent)
             }.onFailure { err ->
                 Log.w(TAG, "Unable to start keep-alive service: ${err.message}")
+            }
+        }
+
+        fun refreshNotification(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context.applicationContext, FullStageKeepAliveService::class.java).apply {
+                action = ACTION_REFRESH
+            }
+            runCatching {
+                context.applicationContext.startService(intent)
             }
         }
 
@@ -72,6 +83,9 @@ class FullStageKeepAliveService : Service() {
             }
             ACTION_TOGGLE_PAUSE -> {
                 app?.forceController?.toggleMasterEnabled()
+            }
+            ACTION_REFRESH -> {
+                // Only update foreground notification text/count
             }
             else -> {
                 app?.shizukuEngine?.refreshStatus()

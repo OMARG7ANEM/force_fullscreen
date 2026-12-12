@@ -37,33 +37,38 @@ jobs:
             -PversionName=1.2.${{ github.run_number }} \
             --stacktrace
 
-      - name: Verify APK signature and prepare direct APK file
+      - name: Verify APK signature and prepare versioned APK file
         run: |
+          VERSION="v1.2.${{ github.run_number }}"
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          APK_NAME="FullStage-${VERSION}.apk"
           ls -lh "$APK_PATH"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           "$APKSIGNER" verify --verbose "$APK_PATH"
-          cp "$APK_PATH" FullStage-latest.apk
+          cp "$APK_PATH" "$APK_NAME"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FullStage-apk
-          path: FullStage-latest.apk
+          name: FullStage-${{ env.VERSION }}
+          path: ${{ env.APK_NAME }}
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish direct APK to GitHub Releases (no ZIP needed)
+      - name: Publish versioned GitHub Release (preserves all previous releases)
         if: github.event_name != 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest FullStage-latest.apk --clobber
-          else
-            gh release create latest FullStage-latest.apk \
-              --title "FullStage Latest Build" \
-              --notes "Minified Release APK (direct install, no ZIP extraction required). Auto-updated on push."
-          fi
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          gh release create "$VERSION" "$APK_NAME" \
+            --title "FullStage $VERSION" \
+            --latest \
+            --notes "Minified Release APK ($APK_NAME) — direct install, no ZIP required.
+
+**Changes in $VERSION:**
+$COMMIT_MSG"

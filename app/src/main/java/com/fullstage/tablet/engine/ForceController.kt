@@ -117,6 +117,8 @@ class ForceController(
     }
 
     fun onForegroundPackageChanged(packageName: String) {
+        repository.recordRecentPackage(packageName)
+
         val now = SystemClock.elapsedRealtime()
         if (now < launchGraceUntilMs) {
             if (packageName == pendingLaunchPackage) {
@@ -208,6 +210,7 @@ class ForceController(
                 shizukuEngine.forceStopApp(profile.packageName)
                 Log.d(TAG, "Saved persistent overrides for ${profile.packageName}:\n$report")
             }
+            FullStageKeepAliveService.refreshNotification(context)
 
             if (activeForcedPackage == profile.packageName) {
                 if (profile.enabled && repository.settings.value.masterEnabled) {
@@ -314,6 +317,7 @@ class ForceController(
                     forceResizable = profile.forceResizable
                 )
             }
+            FullStageKeepAliveService.refreshNotification(context)
         }
     }
 

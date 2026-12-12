@@ -99,6 +99,7 @@ data class AppProfile(
 @Serializable
 data class GlobalSettings(
     val masterEnabled: Boolean = true,
+    val defaultOrientationMode: OrientationMode = OrientationMode.FULL_SENSOR,
     val defaultDpiScalePercent: Int = 100,
     val restoreDelayMs: Long = 250L,
     val floatingBubbleEnabled: Boolean = true,

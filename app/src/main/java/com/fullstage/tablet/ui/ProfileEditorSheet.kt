@@ -1,5 +1,7 @@
 package com.fullstage.tablet.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,11 +13,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -38,7 +45,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fullstage.tablet.data.AppProfile
-import com.fullstage.tablet.data.AspectRatioMode
 import com.fullstage.tablet.data.ForceMode
 import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.OrientationMode
@@ -63,6 +69,9 @@ fun ProfileEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember(initialProfile) { mutableStateOf(initialProfile) }
+    var showAdvanced by remember {
+        mutableStateOf(initialProfile.forceMode == ForceMode.OVERLAY_ONLY)
+    }
     var diagnosticsText by remember { mutableStateOf<String?>(null) }
     var showConsole by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -105,34 +114,57 @@ fun ProfileEditorSheet(
 
             HorizontalDivider()
 
-            // Fullscreen Strategy
-            SectionHeader("Fullscreen Engine (Zero Overlay • 120Hz)", draft.strategy.description)
+            // 1-Tap Quick Presets
+            SectionHeader(
+                "Quick Presets",
+                "Apply a tested zero-lag configuration in one tap."
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FullscreenStrategy.entries.filter { it.visibleInUi }.forEach { strategy ->
-                    FilterChip(
-                        selected = draft.strategy == strategy,
-                        onClick = { draft = draft.copy(strategy = strategy) },
-                        label = { Text(strategy.label) }
-                    )
-                }
-            }
-
-            // Engine Mode
-            SectionHeader("Engine Mode", draft.forceMode.description)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ForceMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = draft.forceMode == mode,
-                        onClick = { draft = draft.copy(forceMode = mode) },
-                        label = { Text(mode.label) }
-                    )
-                }
+                AssistChip(
+                    onClick = {
+                        draft = draft.copy(
+                            enabled = true,
+                            forceMode = ForceMode.AUTO_HYBRID,
+                            strategy = FullscreenStrategy.HYPEROS_NATIVE,
+                            orientationMode = OrientationMode.FULL_SENSOR,
+                            dpiScalePercent = 100,
+                            lockLandscapeWhileOpen = true,
+                            showFloatingToggle = false
+                        )
+                    },
+                    label = { Text("Balanced 120Hz") }
+                )
+                AssistChip(
+                    onClick = {
+                        draft = draft.copy(
+                            enabled = true,
+                            forceMode = ForceMode.AUTO_HYBRID,
+                            strategy = FullscreenStrategy.HYPEROS_NATIVE,
+                            orientationMode = OrientationMode.FULL_SENSOR,
+                            dpiScalePercent = 85,
+                            lockLandscapeWhileOpen = true,
+                            showFloatingToggle = false
+                        )
+                    },
+                    label = { Text("Compact UI (85%)") }
+                )
+                AssistChip(
+                    onClick = {
+                        draft = draft.copy(
+                            enabled = true,
+                            forceMode = ForceMode.AUTO_HYBRID,
+                            strategy = FullscreenStrategy.HYPEROS_NATIVE,
+                            orientationMode = OrientationMode.SENSOR_LANDSCAPE,
+                            dpiScalePercent = 100,
+                            lockLandscapeWhileOpen = true,
+                            showFloatingToggle = false
+                        )
+                    },
+                    label = { Text("Landscape Lock") }
+                )
             }
 
             // Rotation Behavior inside the app (works natively via Shizuku sensor — zero overlays!)
@@ -140,7 +172,7 @@ fun ProfileEditorSheet(
                 "Rotation Inside App",
                 when (draft.orientationMode) {
                     OrientationMode.SENSOR_LANDSCAPE ->
-                        "Stays full-screen horizontal and auto-flips between left & right landscape when you flip the tablet."
+                        "Stays full-screen horizontal and auto-flips left ↔ right when you flip the tablet."
                     OrientationMode.FULL_SENSOR ->
                         "Rotates freely between full-screen landscape AND portrait as you physically turn your tablet."
                     OrientationMode.LANDSCAPE ->
@@ -190,25 +222,93 @@ fun ProfileEditorSheet(
             HorizontalDivider()
 
             ToggleRow(
-                title = "Lock Landscape While Open (Zero Overlay)",
-                subtitle = "Keeps display horizontal while this app is active and automatically unlocks tablet rotation the moment you exit.",
+                title = "Lock Rotation While Open (Zero Overlay)",
+                subtitle = "Uses Shizuku to keep this app in your chosen orientation at 120Hz and auto-unlocks when you exit.",
                 checked = draft.lockLandscapeWhileOpen,
                 onCheckedChange = { draft = draft.copy(lockLandscapeWhileOpen = it) }
             )
 
             ToggleRow(
-                title = "Force Resizable Activities",
-                subtitle = "Lets non-resizable apps expand cleanly to fill the tablet display.",
-                checked = draft.forceResizable,
-                onCheckedChange = { draft = draft.copy(forceResizable = it) }
-            )
-
-            ToggleRow(
                 title = "Floating Quick-Toggle Pill",
-                subtitle = "Off by default for maximum 120Hz smoothness. Turn on temporarily while tuning DPI.",
+                subtitle = "Off by default for maximum 120Hz smoothness. Turn on for an in-app ↻ Rotate & DPI pill.",
                 checked = draft.showFloatingToggle,
                 onCheckedChange = { draft = draft.copy(showFloatingToggle = it) }
             )
+
+            // Collapsible Advanced Engine Options (protects against accidentally switching to Overlay Only)
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAdvanced = !showAdvanced }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Advanced Engine Options",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (draft.forceMode == ForceMode.OVERLAY_ONLY) {
+                            "Warning: Overlay Only disables Shizuku & HyperOS Native"
+                        } else {
+                            "${draft.strategy.label} • ${draft.forceMode.label}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (draft.forceMode == ForceMode.OVERLAY_ONLY) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (showAdvanced) "Hide advanced" else "Show advanced"
+                )
+            }
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SectionHeader("Fullscreen Engine", draft.strategy.description)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FullscreenStrategy.entries.filter { it.visibleInUi }.forEach { strategy ->
+                            FilterChip(
+                                selected = draft.strategy == strategy,
+                                onClick = { draft = draft.copy(strategy = strategy) },
+                                label = { Text(strategy.label) }
+                            )
+                        }
+                    }
+
+                    SectionHeader("Engine Mode", draft.forceMode.description)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ForceMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = draft.forceMode == mode,
+                                onClick = { draft = draft.copy(forceMode = mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+
+                    ToggleRow(
+                        title = "Force Resizable Activities",
+                        subtitle = "Lets non-resizable apps expand cleanly to fill the tablet display.",
+                        checked = draft.forceResizable,
+                        onCheckedChange = { draft = draft.copy(forceResizable = it) }
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
 

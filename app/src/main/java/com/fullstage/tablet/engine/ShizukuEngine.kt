@@ -345,12 +345,16 @@ class ShizukuEngine(private val context: Context) {
      */
     suspend fun getTopResumedPackage(): String? = withContext(Dispatchers.IO) {
         if (!isReady()) return@withContext null
-        val out = exec(
+        // Fast path (~3ms): inspect WindowManager's mCurrentFocus (1 line instead of full activity dump)
+        val focusOut = exec("dumpsys window displays | grep -m 1 'mCurrentFocus='").getOrNull().orEmpty()
+        val pkgRegex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
+        pkgRegex.find(focusOut)?.groupValues?.getOrNull(1)?.let { return@withContext it }
+
+        // Fallback: ActivityManager topResumedActivity
+        val actOut = exec(
             "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 4"
         ).getOrNull().orEmpty()
-        // Format: topResumedActivity=ActivityRecord{abc u0 com.fiverr.fiverr/.ui.activity.MainActivity t123}
-        val regex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
-        regex.find(out)?.groupValues?.getOrNull(1)
+        pkgRegex.find(actOut)?.groupValues?.getOrNull(1)
     }
 
     private fun isNaturalOrientationPortrait(): Boolean {

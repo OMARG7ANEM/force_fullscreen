@@ -10,10 +10,12 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullstage.tablet.FullStageApp
 import com.fullstage.tablet.data.AppProfile
+import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.service.AppMonitorAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,20 +24,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Lightweight app metadata without eagerly decoded bitmaps.
+ * Icons are loaded lazily and bounded in an LruCache as rows scroll into view.
+ */
 data class InstalledApp(
     val packageName: String,
-    val label: String,
-    val icon: Bitmap?
+    val label: String
 )
 
 data class PermissionState(
     val overlayGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val batteryUnrestricted: Boolean = false
-)
+) {
+    val allCoreReady: Boolean
+        get() = overlayGranted && accessibilityEnabled && batteryUnrestricted
+}
 
 enum class AppFilterTab(val label: String) {
     ALL("All Apps"),
+    RECENT("Recent"),
     ENABLED("Forced Only")
 }
 
@@ -48,8 +57,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val profiles = repository.profiles
     val settings = repository.settings
+    val recentPackages = repository.recentPackages
     val shizukuStatus = shizukuEngine.status
     val activeSession = forceController.session
+
+    // Bounded lazy icon cache (max 96 icons at 72x72px ≈ <2MB RAM total)
+    private val iconCache = LruCache<String, Bitmap>(96)
 
     private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
     val installedApps: StateFlow<List<InstalledApp>> = _installedApps.asStateFlow()
@@ -69,6 +82,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshSystemState()
         loadInstalledApps()
+    }
+
+    fun getCachedIcon(packageName: String): Bitmap? = iconCache.get(packageName)
+
+    suspend fun loadIconAsync(packageName: String): Bitmap? {
+        iconCache.get(packageName)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            iconCache.get(packageName)?.let { return@withContext it }
+            runCatching {
+                val drawable = app.packageManager.getApplicationIcon(packageName)
+                val bmp = drawableToSmallBitmap(drawable)
+                iconCache.put(packageName, bmp)
+                bmp
+            }.getOrNull()
+        }
     }
 
     fun refreshSystemState() {
@@ -97,6 +125,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDeveloperToolsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(developerToolsEnabled = enabled) }
+        }
+    }
+
+    fun setDefaultOrientationMode(mode: OrientationMode) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(defaultOrientationMode = mode) }
+        }
+    }
+
+    fun setDefaultDpiScalePercent(percent: Int) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(defaultDpiScalePercent = percent.coerceIn(65, 115)) }
         }
     }
 
@@ -199,8 +239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                         if (pkg == app.packageName) return@mapNotNull null
                         val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
-                        val icon = runCatching { drawableToBitmap(info.loadIcon(pm)) }.getOrNull()
-                        InstalledApp(packageName = pkg, label = label, icon = icon)
+                        InstalledApp(packageName = pkg, label = label)
                     }
                     .distinctBy { it.packageName }
                     .sortedBy { it.label.lowercase() }
@@ -210,14 +249,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+    private fun drawableToSmallBitmap(drawable: Drawable): Bitmap {
+        val size = 72
         if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return drawable.bitmap
+            val src = drawable.bitmap
+            if (src.width <= size && src.height <= size) return src
+            return Bitmap.createScaledBitmap(src, size, size, true)
         }
-        val size = 96
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
         return bitmap
     }

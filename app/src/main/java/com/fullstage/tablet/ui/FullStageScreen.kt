@@ -1,7 +1,9 @@
 package com.fullstage.tablet.ui
 
+import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,15 +22,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -44,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -52,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,8 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fullstage.tablet.BuildConfig
 import com.fullstage.tablet.data.AppProfile
+import com.fullstage.tablet.data.GlobalSettings
+import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.data.ShizukuStatus
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +91,7 @@ fun FullStageScreen(
 ) {
     val profiles by viewModel.profiles.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val recentPackages by viewModel.recentPackages.collectAsState()
     val shizukuStatus by viewModel.shizukuStatus.collectAsState()
     val permissions by viewModel.permissions.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
@@ -123,23 +135,33 @@ fun FullStageScreen(
         }
     }
 
-    val filteredApps = remember(installedApps, profiles, searchQuery, filterTab) {
+    val installedByPkg = remember(installedApps) {
+        installedApps.associateBy { it.packageName }
+    }
+
+    val recentInstalledCount = remember(recentPackages, installedByPkg) {
+        recentPackages.count { it in installedByPkg }
+    }
+
+    val filteredApps = remember(installedApps, installedByPkg, profiles, recentPackages, searchQuery, filterTab) {
         val q = searchQuery.trim().lowercase()
-        installedApps
-            .filter { app ->
-                val matchesQuery = q.isEmpty() ||
-                    app.label.lowercase().contains(q) ||
-                    app.packageName.lowercase().contains(q)
-                val matchesTab = when (filterTab) {
-                    AppFilterTab.ALL -> true
-                    AppFilterTab.ENABLED -> profiles[app.packageName]?.enabled == true
-                }
-                matchesQuery && matchesTab
-            }
-            .sortedWith(
+        val baseList = when (filterTab) {
+            AppFilterTab.RECENT -> recentPackages.mapNotNull { installedByPkg[it] }
+            AppFilterTab.ENABLED -> installedApps
+                .filter { profiles[it.packageName]?.enabled == true }
+                .sortedBy { it.label.lowercase() }
+            AppFilterTab.ALL -> installedApps.sortedWith(
                 compareByDescending<InstalledApp> { profiles[it.packageName]?.enabled == true }
                     .thenBy { it.label.lowercase() }
             )
+        }
+        if (q.isEmpty()) {
+            baseList
+        } else {
+            baseList.filter { app ->
+                app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
+            }
+        }
     }
 
     val enabledCount = remember(profiles) { profiles.values.count { it.enabled } }
@@ -153,7 +175,8 @@ fun FullStageScreen(
                         Text("FullStage", fontWeight = FontWeight.Bold)
                         Text(
                             text = if (settings.masterEnabled) {
-                                "$enabledCount app(s) forced • " + if (shizukuStatus == ShizukuStatus.READY) "Shizuku Hybrid" else "Overlay Mode"
+                                "$enabledCount app(s) forced • " +
+                                    if (shizukuStatus == ShizukuStatus.READY) "Shizuku 120Hz" else "Overlay Mode"
                             } else {
                                 "Paused globally"
                             },
@@ -167,7 +190,7 @@ fun FullStageScreen(
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh status")
                     }
                     IconButton(onClick = { showSettingsDialog = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "FullStage settings & backup")
+                        Icon(Icons.Default.Settings, contentDescription = "FullStage settings & backup")
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -189,7 +212,7 @@ fun FullStageScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Engine & Permissions Status Card
+            // Auto-collapsible Engine & Permissions Banner
             item {
                 EngineStatusCard(
                     shizukuStatus = shizukuStatus,
@@ -230,7 +253,11 @@ fun FullStageScreen(
                                 selected = filterTab == tab,
                                 onClick = { viewModel.setFilterTab(tab) },
                                 label = {
-                                    val countText = if (tab == AppFilterTab.ENABLED) " ($enabledCount)" else ""
+                                    val countText = when (tab) {
+                                        AppFilterTab.ENABLED -> " ($enabledCount)"
+                                        AppFilterTab.RECENT -> if (recentInstalledCount > 0) " ($recentInstalledCount)" else ""
+                                        AppFilterTab.ALL -> ""
+                                    }
                                     Text("${tab.label}$countText")
                                 }
                             )
@@ -259,10 +286,13 @@ fun FullStageScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (filterTab == AppFilterTab.ENABLED) {
-                                "No apps enabled yet. Switch to 'All Apps' to pick apps to force fullscreen."
-                            } else {
-                                "No matching apps found."
+                            text = when (filterTab) {
+                                AppFilterTab.ENABLED ->
+                                    "No apps enabled yet. Switch to 'All Apps' or 'Recent' to pick apps to force fullscreen."
+                                AppFilterTab.RECENT ->
+                                    "Apps you open on your tablet will appear right here for instant 1-tap setup."
+                                AppFilterTab.ALL ->
+                                    "No matching apps found."
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -277,8 +307,14 @@ fun FullStageScreen(
                     AppRowCard(
                         appInfo = appInfo,
                         profile = profile,
+                        getCachedIcon = { viewModel.getCachedIcon(it) },
+                        loadIconAsync = { viewModel.loadIconAsync(it) },
                         onToggle = { enabled ->
                             viewModel.toggleAppEnabled(appInfo.packageName, enabled)
+                        },
+                        onQuickLaunch = {
+                            val active = profile ?: viewModel.repository.getOrCreateDefaultProfile(appInfo.packageName)
+                            viewModel.saveAndLaunchApp(active.copy(enabled = true))
                         },
                         onClick = { editingApp = appInfo }
                     )
@@ -325,8 +361,10 @@ fun FullStageScreen(
 
     if (showSettingsDialog) {
         FullStageSettingsDialog(
-            developerToolsEnabled = settings.developerToolsEnabled,
+            settings = settings,
             profileCount = profiles.size,
+            onDefaultOrientationChange = { viewModel.setDefaultOrientationMode(it) },
+            onDefaultDpiChange = { viewModel.setDefaultDpiScalePercent(it) },
             onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
             onExportBackup = {
                 showSettingsDialog = false
@@ -365,125 +403,152 @@ private fun EngineStatusCard(
     onOpenAccessibilitySettings: () -> Unit,
     onRequestIgnoreBatteryOptimizations: () -> Unit
 ) {
+    val allReady = shizukuStatus == ShizukuStatus.READY && permissions.allCoreReady
+    var userExpanded by remember { mutableStateOf(false) }
+    val showDetails = !allReady || userExpanded
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { userExpanded = !userExpanded },
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = if (allReady) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
         )
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Engine & Permissions",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Shizuku status chip
-                val shizukuReady = shizukuStatus == ShizukuStatus.READY
-                AssistChip(
-                    onClick = {
-                        when (shizukuStatus) {
-                            ShizukuStatus.PERMISSION_REQUIRED -> onRequestShizuku()
-                            ShizukuStatus.NOT_INSTALLED_OR_STOPPED -> onShowShizukuGuide()
-                            else -> onShowShizukuGuide()
-                        }
-                    },
-                    label = {
-                        Text(
-                            when (shizukuStatus) {
-                                ShizukuStatus.READY -> "Shizuku: Connected"
-                                ShizukuStatus.CONNECTING -> "Shizuku: Connecting..."
-                                ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku: Tap to Authorize"
-                                ShizukuStatus.NOT_INSTALLED_OR_STOPPED -> "Shizuku: Setup (Optional)"
-                            }
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (shizukuReady) Icons.Default.CheckCircle else Icons.Default.Info,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
-
-                // Accessibility Monitor chip
-                AssistChip(
-                    onClick = onOpenAccessibilitySettings,
-                    label = {
-                        Text(
-                            if (permissions.accessibilityEnabled) {
-                                "App Monitor: Active"
-                            } else {
-                                "Enable App Monitor"
-                            }
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (permissions.accessibilityEnabled) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
-
-                // Overlay Permission chip
-                AssistChip(
-                    onClick = onOpenOverlaySettings,
-                    label = {
-                        Text(
-                            if (permissions.overlayGranted) {
-                                "Overlay: Granted"
-                            } else {
-                                "Grant Overlay Permission"
-                            }
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (permissions.overlayGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
-
-                // Background Keep-Alive chip
-                AssistChip(
-                    onClick = onRequestIgnoreBatteryOptimizations,
-                    label = {
-                        Text(
-                            if (permissions.batteryUnrestricted) {
-                                "Keep Alive: Protected"
-                            } else {
-                                "Protect Background"
-                            }
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (permissions.batteryUnrestricted) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (allReady) Icons.Default.CheckCircle else Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = if (allReady) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (allReady) {
+                            "All Systems Ready • Shizuku 120Hz"
+                        } else {
+                            "Setup Required — Engine & Permissions"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Icon(
+                    imageVector = if (showDetails) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (showDetails) "Collapse" else "Expand"
                 )
             }
 
-            if (!permissions.accessibilityEnabled || !permissions.overlayGranted) {
-                Text(
-                    text = "Grant Overlay + App Monitor so FullStage can automatically force fullscreen and restore your screen when you switch apps.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            AnimatedVisibility(visible = showDetails) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val shizukuReady = shizukuStatus == ShizukuStatus.READY
+                        AssistChip(
+                            onClick = {
+                                when (shizukuStatus) {
+                                    ShizukuStatus.PERMISSION_REQUIRED -> onRequestShizuku()
+                                    else -> onShowShizukuGuide()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    when (shizukuStatus) {
+                                        ShizukuStatus.READY -> "Shizuku: Connected"
+                                        ShizukuStatus.CONNECTING -> "Shizuku: Connecting..."
+                                        ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku: Tap to Authorize"
+                                        ShizukuStatus.NOT_INSTALLED_OR_STOPPED -> "Shizuku: Setup"
+                                    }
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (shizukuReady) Icons.Default.CheckCircle else Icons.Default.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+
+                        AssistChip(
+                            onClick = onOpenAccessibilitySettings,
+                            label = {
+                                Text(
+                                    if (permissions.accessibilityEnabled) "App Monitor: Active" else "Enable App Monitor"
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (permissions.accessibilityEnabled) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+
+                        AssistChip(
+                            onClick = onOpenOverlaySettings,
+                            label = {
+                                Text(
+                                    if (permissions.overlayGranted) "Overlay: Granted" else "Grant Overlay"
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (permissions.overlayGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+
+                        AssistChip(
+                            onClick = onRequestIgnoreBatteryOptimizations,
+                            label = {
+                                Text(
+                                    if (permissions.batteryUnrestricted) "Keep Alive: Protected" else "Protect Background"
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (permissions.batteryUnrestricted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                    }
+
+                    if (!allReady) {
+                        Text(
+                            text = "Grant Shizuku, App Monitor, Overlay, and Protect Background for smooth 120Hz fullscreen even after clearing Recent Apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     }
@@ -493,10 +558,23 @@ private fun EngineStatusCard(
 private fun AppRowCard(
     appInfo: InstalledApp,
     profile: AppProfile?,
+    getCachedIcon: (String) -> Bitmap?,
+    loadIconAsync: suspend (String) -> Bitmap?,
     onToggle: (Boolean) -> Unit,
+    onQuickLaunch: () -> Unit,
     onClick: () -> Unit
 ) {
     val isEnabled = profile?.enabled == true
+    var iconBitmap by remember(appInfo.packageName) {
+        mutableStateOf(getCachedIcon(appInfo.packageName))
+    }
+
+    LaunchedEffect(appInfo.packageName) {
+        if (iconBitmap == null) {
+            iconBitmap = loadIconAsync(appInfo.packageName)
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -512,26 +590,27 @@ private fun AppRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (appInfo.icon != null) {
+            val bmp = iconBitmap
+            if (bmp != null) {
                 Image(
-                    bitmap = appInfo.icon.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = appInfo.label,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(42.dp)
                         .clip(RoundedCornerShape(10.dp))
                 )
             } else {
                 Surface(
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(42.dp),
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {}
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -543,8 +622,8 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        val dpiLabel = if (profile.dpiScalePercent == 100) "Zero-Lag" else "${profile.dpiScalePercent}% DPI"
-                        "${profile.strategy.label} • $dpiLabel"
+                        val dpiLabel = if (profile.dpiScalePercent == 100) "120Hz" else "${profile.dpiScalePercent}% DPI"
+                        "${profile.orientationMode.label} • $dpiLabel"
                     } else {
                         appInfo.packageName
                     },
@@ -555,11 +634,14 @@ private fun AppRowCard(
                 )
             }
 
-            IconButton(onClick = onClick) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Configure ${appInfo.label}"
-                )
+            if (isEnabled) {
+                IconButton(onClick = onQuickLaunch) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Launch ${appInfo.label}",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             Switch(
@@ -570,10 +652,13 @@ private fun AppRowCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FullStageSettingsDialog(
-    developerToolsEnabled: Boolean,
+    settings: GlobalSettings,
     profileCount: Int,
+    onDefaultOrientationChange: (OrientationMode) -> Unit,
+    onDefaultDpiChange: (Int) -> Unit,
     onToggleDeveloperTools: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -583,7 +668,49 @@ private fun FullStageSettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("FullStage Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Default Preset for New Apps
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Default Preset for Newly Added Apps",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OrientationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.defaultOrientationMode == mode,
+                                onClick = { onDefaultOrientationChange(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Default UI Scale (DPI): ${settings.defaultDpiScalePercent}%" +
+                            if (settings.defaultDpiScalePercent == 100) " (Native 120Hz)" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = settings.defaultDpiScalePercent.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(65, 115)
+                            onDefaultDpiChange(snapped)
+                        },
+                        valueRange = 65f..115f,
+                        steps = 9
+                    )
+                }
+
+                HorizontalDivider()
+
+                // Backup & Restore
                 Text(
                     text = "Backup & Restore ($profileCount saved profile(s))",
                     style = MaterialTheme.typography.titleSmall,
@@ -609,6 +736,7 @@ private fun FullStageSettingsDialog(
 
                 HorizontalDivider()
 
+                // Developer Tools
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -620,13 +748,13 @@ private fun FullStageSettingsDialog(
                             style = MaterialTheme.typography.bodyLarge
                         )
                         Text(
-                            text = "Show Diagnostics & Shizuku Console buttons inside app profile sheets.",
+                            text = "Show Diagnostics & Shizuku Console buttons inside app sheets.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
-                        checked = developerToolsEnabled,
+                        checked = settings.developerToolsEnabled,
                         onCheckedChange = onToggleDeveloperTools
                     )
                 }
@@ -634,7 +762,7 @@ private fun FullStageSettingsDialog(
                 HorizontalDivider()
 
                 Text(
-                    text = "FullStage v${BuildConfig.VERSION_NAME} • Tip: Add both 'FullStage' and 'Rotate Now' tiles to Quick Settings for 1-tap control.",
+                    text = "FullStage v${BuildConfig.VERSION_NAME} • Add both 'FullStage' and 'Rotate Now' tiles to Quick Settings for 1-tap control.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -660,17 +788,11 @@ private fun ShizukuGuideDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Shizuku unlocks Android's official per-app fullscreen aspect ratio and safe per-app DPI scaling so portrait apps fill your tablet without clipping buttons."
+                    "Shizuku unlocks native HyperOS fullscreen (`miui_embedding_window`), 4-way zero-overlay rotation, and safe per-app DPI scaling."
                 )
                 Text("1. Open Shizuku and make sure it says 'Shizuku is running'.")
                 Text("2. Tap 'Retry / Authorize' below to grant FullStage permission.")
-                Text("3. You can also authorize FullStage manually inside Shizuku → Authorized applications.")
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "Without Shizuku, FullStage still works in Standard Overlay mode for landscape forcing.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text("3. Set Shizuku Battery Saver to 'No restrictions' so it stays active until reboot.")
             }
         },
         dismissButton = {

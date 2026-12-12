@@ -46,6 +46,9 @@ class ProfileRepository(context: Context) {
     private val _settings = MutableStateFlow(GlobalSettings())
     val settings: StateFlow<GlobalSettings> = _settings.asStateFlow()
 
+    private val _recentPackages = MutableStateFlow<List<String>>(emptyList())
+    val recentPackages: StateFlow<List<String>> = _recentPackages.asStateFlow()
+
     init {
         scope.launch {
             dataStore.data.map { prefs ->
@@ -85,11 +88,26 @@ class ProfileRepository(context: Context) {
     fun getProfile(packageName: String): AppProfile? = _profiles.value[packageName]
 
     fun getOrCreateDefaultProfile(packageName: String): AppProfile {
+        val currentSettings = _settings.value
         return _profiles.value[packageName] ?: AppProfile(
             packageName = packageName,
             enabled = false,
-            dpiScalePercent = _settings.value.defaultDpiScalePercent
+            orientationMode = currentSettings.defaultOrientationMode,
+            dpiScalePercent = currentSettings.defaultDpiScalePercent
         )
+    }
+
+    fun recordRecentPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        val current = _recentPackages.value
+        if (current.firstOrNull() == packageName) return
+        val updated = buildList(25) {
+            add(packageName)
+            for (pkg in current) {
+                if (pkg != packageName && size < 25) add(pkg)
+            }
+        }
+        _recentPackages.value = updated
     }
 
     suspend fun saveProfile(profile: AppProfile) {

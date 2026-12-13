@@ -80,19 +80,24 @@ class FullStageKeepAliveService : Service() {
         when (intent?.action) {
             ACTION_ROTATE_NOW -> {
                 app?.forceController?.rotateActiveAppManually()
+                promoteToForeground()
             }
             ACTION_TOGGLE_PAUSE -> {
-                app?.forceController?.toggleMasterEnabled()
+                app?.forceController?.toggleMasterEnabled {
+                    if (app.repository.settings.value.masterEnabled) {
+                        promoteToForeground()
+                    }
+                }
             }
             ACTION_REFRESH -> {
-                // Only update foreground notification text/count
+                promoteToForeground()
             }
             else -> {
                 app?.shizukuEngine?.refreshStatus()
+                promoteToForeground()
             }
         }
 
-        promoteToForeground()
         return START_STICKY
     }
 

@@ -1,6 +1,8 @@
 package com.fullstage.tablet.engine
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.fullstage.tablet.data.ActiveSessionState
@@ -19,18 +21,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
  * Full-functionality zero-lag orchestrator for Xiaomi HyperOS / Android 13–17 tablets:
- * 1. Persistent native rule (applied once on toggle/save):
+ * 1. Persistent native rule (applied in background BEFORE launch — NEVER while an app is launching
+ *    in the foreground so HyperOS/Android never force-closes an app on first launch):
  *    `cmd miui_embedding_window enable <pkg>` + `set-fixedOri <pkg> disable::true`
  *    + Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT`
- * 2. Scoped foreground landscape lock (applied ONLY while a forced app is open):
- *    `wm user-rotation -d 0 lock <landscapeRot>` + `wm fixed-to-user-rotation -d 0 enabled`
- *    (zero overlays -> full 120Hz/144Hz smoothness)
- * 3. Guaranteed automatic unlock on exit (Home, Recents, other apps, FullStage, Screen Off, Pause):
- *    `wm fixed-to-user-rotation -d 0 default` + `wm user-rotation -d 0 free` + original auto-rotate
+ * 2. Scoped foreground rotation control (zero overlays -> full 120Hz/144Hz smoothness):
+ *    `wm user-rotation -d 0 lock <rot>` + `wm fixed-to-user-rotation -d 0 enabled` + `SensorRotationTracker`
+ * 3. Universal `Rotate Now` support: works on ANY app (forced or non-forced) and auto-unlocks on exit.
+ * 4. Guaranteed automatic unlock on exit (Home, Recents, other apps, FullStage, Screen Off, Pause).
  */
 class ForceController(
     private val context: Context,
@@ -43,6 +46,7 @@ class ForceController(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _session = MutableStateFlow(ActiveSessionState())
     val session: StateFlow<ActiveSessionState> = _session.asStateFlow()
@@ -50,6 +54,8 @@ class ForceController(
     private var pendingTransitionJob: Job? = null
     @Volatile
     private var activeForcedPackage: String? = null
+    @Volatile
+    private var manualRotationPackage: String? = null
     @Volatile
     private var lastNonForcedRotation: Int? = null
     private var hasAnyRuntimeOverrideActive: Boolean = false
@@ -76,24 +82,43 @@ class ForceController(
     }
 
     init {
-        // Auto-sync all enabled HyperOS rules whenever Shizuku connects (e.g. after tablet reboot)
+        shizukuEngine.isSessionActiveProvider = {
+            activeForcedPackage != null || manualRotationPackage != null
+        }
+
+        // Wait until BOTH Shizuku is READY AND DataStore has finished loading profiles,
+        // then sync all enabled apps cleanly in the background (skipping any currently-foreground
+        // app so we never kill an app the user already has open).
         scope.launch {
-            shizukuEngine.status.collect { status ->
-                if (status == ShizukuStatus.READY && repository.settings.value.masterEnabled) {
-                    delay(400L)
-                    val enabledProfiles = repository.profiles.value.values.filter {
-                        it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
-                    }
-                    for (profile in enabledProfiles) {
-                        val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
-                        shizukuEngine.applyPersistentFullscreenOverrides(
-                            packageName = profile.packageName,
-                            enabled = true,
-                            useHyperOsNative = useHyperOs,
-                            forceResizable = profile.forceResizable
-                        )
-                    }
+            combine(shizukuEngine.status, repository.isLoaded) { status, loaded ->
+                status == ShizukuStatus.READY && loaded
+            }.collect { readyAndLoaded ->
+                if (!readyAndLoaded) return@collect
+                if (!repository.settings.value.masterEnabled) return@collect
+
+                val currentTop = shizukuEngine.getTopResumedPackage()
+                val enabledProfiles = repository.profiles.value.values.filter {
+                    it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
                 }
+                for (profile in enabledProfiles) {
+                    if (profile.packageName in appliedHyperOsThisBoot) continue
+                    // Never apply `miui_embedding_window` / `am compat` while that app is actively open
+                    if (profile.packageName == currentTop) {
+                        if (shizukuEngine.isHyperOsEmbeddingEnabled(profile.packageName)) {
+                            appliedHyperOsThisBoot.add(profile.packageName)
+                        }
+                        continue
+                    }
+                    val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                    shizukuEngine.applyPersistentFullscreenOverrides(
+                        packageName = profile.packageName,
+                        enabled = true,
+                        useHyperOsNative = useHyperOs,
+                        forceResizable = profile.forceResizable
+                    )
+                    appliedHyperOsThisBoot.add(profile.packageName)
+                }
+                FullStageKeepAliveService.refreshNotification(context)
             }
         }
     }
@@ -104,6 +129,7 @@ class ForceController(
             return
         }
         activeForcedPackage = null
+        manualRotationPackage = null
         pendingLaunchPackage = null
         lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
         restoreNormalState(forceUnlock = true)
@@ -113,6 +139,7 @@ class ForceController(
         launchGraceUntilMs = 0L
         pendingLaunchPackage = null
         activeForcedPackage = null
+        manualRotationPackage = null
         restoreNormalState(forceUnlock = true)
     }
 
@@ -122,7 +149,6 @@ class ForceController(
         val now = SystemClock.elapsedRealtime()
         if (now < launchGraceUntilMs) {
             if (packageName == pendingLaunchPackage) {
-                // Target app actually opened! End grace window immediately so exiting anytime unlocks rotation.
                 launchGraceUntilMs = 0L
                 pendingLaunchPackage = null
             } else {
@@ -130,8 +156,10 @@ class ForceController(
             }
         }
 
-        // Already running this forced app (e.g., user tapped a tab or dialog inside Fiverr) -> keep active!
-        if (packageName == activeForcedPackage && hasAnyRuntimeOverrideActive) {
+        // Still inside the active forced or manually-rotated app (e.g., switching tabs) -> keep active!
+        if (hasAnyRuntimeOverrideActive &&
+            (packageName == activeForcedPackage || packageName == manualRotationPackage)
+        ) {
             return
         }
 
@@ -141,42 +169,42 @@ class ForceController(
             val profile = repository.getProfile(packageName)
 
             if (settings.masterEnabled && profile != null && profile.enabled) {
+                manualRotationPackage = null
                 activeForcedPackage = packageName
                 applyRuntimeSession(profile)
                 return@launch
             }
 
             // Incoming event is NOT a forced app.
-            // If no forced app is active, just record the tablet's current physical/display rotation
-            // (e.g., Landscape on Home Screen) so launching a forced app next knows the real orientation!
-            val currentForced = activeForcedPackage
-            if (currentForced == null && !hasAnyRuntimeOverrideActive) {
+            val trackedPkg = activeForcedPackage ?: manualRotationPackage
+            if (trackedPkg == null && !hasAnyRuntimeOverrideActive) {
                 lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
                 return@launch
             }
 
-            // A forced app IS active: debounce briefly, then verify against Android's REAL
-            // `topResumedActivity` via Shizuku so Xiaomi overlays / popups / webviews NEVER
-            // falsely unlock rotation and snap the app back to portrait!
+            // Debounce briefly, then verify against WindowManager/ActivityManager's REAL foreground app
+            // so transient Xiaomi overlays/popups/webviews never falsely unlock rotation.
             delay(settings.restoreDelayMs.coerceIn(180L, 350L))
             val realTopPkg = shizukuEngine.getTopResumedPackage()
-            if (realTopPkg == currentForced) {
-                Log.d(TAG, "Ignored transient window event from $packageName; $currentForced is still topResumedActivity")
+            if (trackedPkg != null && realTopPkg == trackedPkg) {
+                Log.d(TAG, "Ignored transient window event from $packageName; $trackedPkg is still focused")
                 return@launch
             }
 
-            // If real top switched directly to ANOTHER forced app, activate that one instead!
+            // If user switched directly to another forced app, activate that one smoothly
             if (realTopPkg != null && settings.masterEnabled) {
                 val realProfile = repository.getProfile(realTopPkg)
                 if (realProfile != null && realProfile.enabled) {
+                    manualRotationPackage = null
                     activeForcedPackage = realTopPkg
                     applyRuntimeSession(realProfile)
                     return@launch
                 }
             }
 
-            // User genuinely exited the forced app -> restore normal tablet rotation cleanly!
+            // User genuinely exited -> restore normal tablet rotation cleanly!
             activeForcedPackage = null
+            manualRotationPackage = null
             restoreNormalState(forceUnlock = true)
             delay(150L)
             lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
@@ -185,7 +213,8 @@ class ForceController(
 
     /**
      * Persists or reverts native HyperOS / Android 17 fullscreen rules ONCE when a profile
-     * is toggled or edited, and force-stops the app so the change applies cleanly on next launch.
+     * is toggled or edited inside FullStage (while the target app is in the background),
+     * then cleanly stops the background process so its very next launch opens smoothly without closing.
      */
     fun onProfileSaved(profile: AppProfile) {
         scope.launch {
@@ -224,18 +253,20 @@ class ForceController(
     }
 
     /**
-     * Applies persistent HyperOS rules + foreground landscape lock, force-stops the app
-     * for a clean start, and launches it into full-screen landscape.
+     * Applies persistent HyperOS rules + foreground rotation lock, cleanly stops any old instance,
+     * and launches the app directly into full-screen landscape.
      */
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
         lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
         pendingLaunchPackage = profile.packageName
         launchGraceUntilMs = SystemClock.elapsedRealtime() + 3000L
         activeForcedPackage = profile.packageName
+        manualRotationPackage = null
 
         scope.launch {
             val shizukuReady = shizukuEngine.isReady()
             val useShizuku = shizukuReady && profile.forceMode != ForceMode.OVERLAY_ONLY
+            val appLabel = resolveAppLabel(profile.packageName)
 
             if (useShizuku) {
                 val useHyperOs = profile.strategy == FullscreenStrategy.HYPEROS_NATIVE ||
@@ -248,15 +279,20 @@ class ForceController(
                     useHyperOsNative = useHyperOs,
                     forceResizable = profile.forceResizable
                 )
+                appliedHyperOsThisBoot.add(profile.packageName)
+
+                hasAnyRuntimeOverrideActive = true
 
                 if (profile.lockLandscapeWhileOpen && profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN) {
                     applyShizukuRotationForProfile(profile)
-                    hasAnyRuntimeOverrideActive = true
                 }
 
+                var appliedDpi: Int? = null
+                var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
                 if (profile.dpiScalePercent != 100) {
-                    shizukuEngine.applyDpiScale(profile.dpiScalePercent)
-                    hasAnyRuntimeOverrideActive = true
+                    val (t, b) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
+                    appliedDpi = t
+                    baseDpi = b
                 }
 
                 if (profile.showFloatingToggle && repository.settings.value.floatingBubbleEnabled) {
@@ -265,8 +301,23 @@ class ForceController(
                         dpiScalePercent = profile.dpiScalePercent,
                         shizukuReady = true
                     )
-                    hasAnyRuntimeOverrideActive = true
+                } else {
+                    floatingOverlay.hide()
                 }
+
+                // Populate active session state so Floating Pill A-/A+ and Pause work immediately
+                _session.value = ActiveSessionState(
+                    activePackage = profile.packageName,
+                    activeAppName = appLabel,
+                    isPausedForCurrentApp = false,
+                    usingShizuku = true,
+                    usingOverlay = false,
+                    appliedDpi = appliedDpi,
+                    baseDpi = baseDpi,
+                    currentDpiScalePercent = profile.dpiScalePercent
+                )
+
+                FullStageKeepAliveService.refreshNotification(context)
 
                 when (profile.strategy) {
                     FullscreenStrategy.FREEFORM_FULLSCREEN -> {
@@ -285,6 +336,14 @@ class ForceController(
             } else {
                 overlayEngine.applyOrientation(profile.orientationMode)
                 hasAnyRuntimeOverrideActive = true
+                _session.value = ActiveSessionState(
+                    activePackage = profile.packageName,
+                    activeAppName = appLabel,
+                    isPausedForCurrentApp = false,
+                    usingShizuku = false,
+                    usingOverlay = true,
+                    currentDpiScalePercent = profile.dpiScalePercent
+                )
                 delay(120L)
                 onStandardLaunch()
             }
@@ -305,70 +364,112 @@ class ForceController(
         scope.launch {
             if (!shizukuEngine.isReady()) return@launch
             val masterOn = repository.settings.value.masterEnabled
+            val currentTop = shizukuEngine.getTopResumedPackage()
             val profiles = repository.profiles.value.values.filter {
                 it.forceMode != ForceMode.OVERLAY_ONLY
             }
             for (profile in profiles) {
+                if (profile.packageName == currentTop) continue
                 val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                val shouldEnable = masterOn && profile.enabled
                 shizukuEngine.applyPersistentFullscreenOverrides(
                     packageName = profile.packageName,
-                    enabled = masterOn && profile.enabled,
+                    enabled = shouldEnable,
                     useHyperOsNative = useHyperOs,
                     forceResizable = profile.forceResizable
                 )
+                if (shouldEnable) {
+                    appliedHyperOsThisBoot.add(profile.packageName)
+                } else {
+                    appliedHyperOsThisBoot.remove(profile.packageName)
+                }
             }
             FullStageKeepAliveService.refreshNotification(context)
         }
     }
 
-    fun setMasterEnabled(enabled: Boolean) {
+    fun setMasterEnabled(enabled: Boolean, onComplete: (() -> Unit)? = null) {
         scope.launch {
             repository.updateSettings { it.copy(masterEnabled = enabled) }
 
             if (shizukuEngine.isReady()) {
+                val currentTop = shizukuEngine.getTopResumedPackage()
                 val enabledProfiles = repository.profiles.value.values.filter {
                     it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY
                 }
                 for (profile in enabledProfiles) {
                     val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
+                    // Avoid force-killing an app currently on screen if enabling
+                    if (enabled && profile.packageName == currentTop &&
+                        profile.packageName in appliedHyperOsThisBoot
+                    ) {
+                        continue
+                    }
                     shizukuEngine.applyPersistentFullscreenOverrides(
                         packageName = profile.packageName,
                         enabled = enabled,
                         useHyperOsNative = useHyperOs,
                         forceResizable = profile.forceResizable
                     )
+                    if (enabled) {
+                        appliedHyperOsThisBoot.add(profile.packageName)
+                    } else {
+                        appliedHyperOsThisBoot.remove(profile.packageName)
+                    }
                 }
             }
 
             if (!enabled) {
                 FullStageKeepAliveService.stop(context)
                 activeForcedPackage = null
+                manualRotationPackage = null
                 appliedHyperOsThisBoot.clear()
                 restoreNormalState(forceUnlock = true)
             } else {
                 FullStageKeepAliveService.start(context)
-                val activePkg = activeForcedPackage ?: shizukuEngine.getTopResumedPackage() ?: return@launch
-                val profile = repository.getProfile(activePkg)
-                if (profile != null && profile.enabled) {
-                    activeForcedPackage = activePkg
-                    applyRuntimeSession(profile)
+                FullStageKeepAliveService.refreshNotification(context)
+                val activePkg = activeForcedPackage ?: shizukuEngine.getTopResumedPackage()
+                if (activePkg != null) {
+                    val profile = repository.getProfile(activePkg)
+                    if (profile != null && profile.enabled) {
+                        activeForcedPackage = activePkg
+                        applyRuntimeSession(profile)
+                    }
                 }
+            }
+
+            if (onComplete != null) {
+                mainHandler.post(onComplete)
             }
         }
     }
 
-    fun toggleMasterEnabled() {
-        setMasterEnabled(!repository.settings.value.masterEnabled)
+    fun toggleMasterEnabled(onComplete: (() -> Unit)? = null) {
+        setMasterEnabled(!repository.settings.value.masterEnabled, onComplete)
     }
 
-    fun rotateActiveAppManually() {
+    /**
+     * Universal 1-tap rotation flip (works in BOTH forced apps AND any regular app on the tablet!).
+     * Auto-unlocks cleanly when you leave that app.
+     */
+    fun rotateActiveAppManually(onComplete: (() -> Unit)? = null) {
         scope.launch {
-            if (!shizukuEngine.isReady()) return@launch
-            // Pause sensor auto-flip for this manual choice so it doesn't fight the user's button tap
+            if (!shizukuEngine.isReady()) {
+                if (onComplete != null) mainHandler.post(onComplete)
+                return@launch
+            }
+            // Pause sensor auto-flip for this manual choice so it doesn't fight the user's tap
             sensorRotationTracker.stop()
+            val topPkg = activeForcedPackage ?: shizukuEngine.getTopResumedPackage()
             val newRot = shizukuEngine.toggleLandscapePortrait()
             if (newRot != null) {
                 hasAnyRuntimeOverrideActive = true
+                if (activeForcedPackage == null && topPkg != null && topPkg != context.packageName) {
+                    manualRotationPackage = topPkg
+                }
+            }
+            if (onComplete != null) {
+                mainHandler.post(onComplete)
             }
         }
     }
@@ -377,8 +478,6 @@ class ForceController(
         val (landPrimary, landReverse) = shizukuEngine.getLandscapeRotations()
         val (portPrimary, portReverse) = shizukuEngine.getPortraitRotations()
 
-        // Use the tablet's real pre-launch orientation (e.g., Landscape on Home Screen) instead of
-        // the brief Portrait rotation that a portrait-locked app forces before Accessibility fires!
         val preferredRot = lastNonForcedRotation ?: shizukuEngine.getCurrentDisplayRotation()
 
         val initialRot = when (profile.orientationMode) {
@@ -399,8 +498,6 @@ class ForceController(
             OrientationMode.LANDSCAPE -> setOf(landPrimary)
             OrientationMode.REVERSE_LANDSCAPE -> setOf(landReverse)
         }
-        // Pass null as initialRotation in FULL_SENSOR so the physical accelerometer immediately
-        // corrects the screen to match how the user is actually holding the tablet!
         val trackerSeed = if (profile.orientationMode == OrientationMode.FULL_SENSOR) null else (locked ?: initialRot)
         sensorRotationTracker.start(allowedSet, trackerSeed)
     }
@@ -436,7 +533,7 @@ class ForceController(
     }
 
     fun adjustActiveAppDpi(deltaPercent: Int) {
-        val pkg = _session.value.activePackage ?: return
+        val pkg = _session.value.activePackage ?: activeForcedPackage ?: return
         scope.launch {
             val updated = repository.adjustDpiScale(pkg, deltaPercent)
             if (!pausedPackages.contains(pkg)) {
@@ -453,7 +550,9 @@ class ForceController(
 
     /**
      * Runs when switching into a forced app from anywhere (Home Screen, Recents, etc.).
-     * Locks display 0 to landscape (zero overlays, full 120Hz) and applies optional DPI/pill.
+     * IMPORTANT: Never runs `cmd miui_embedding_window enable` or `am compat` here while
+     * the app is actively launching (those are applied in background on save/boot) —
+     * this prevents HyperOS/Android from closing apps like Snaptube on their first launch!
      */
     private suspend fun applyRuntimeSession(profile: AppProfile) {
         val isPaused = pausedPackages.contains(profile.packageName)
@@ -505,18 +604,6 @@ class ForceController(
 
         if (useShizuku) {
             if (needsLandscapeLock) {
-                // Ensure HyperOS embedding rule is applied even when launched directly from Home Screen
-                val useHyperOs = profile.strategy == FullscreenStrategy.HYPEROS_NATIVE ||
-                    profile.strategy == FullscreenStrategy.FIXED_ROTATION ||
-                    profile.strategy == FullscreenStrategy.LETTERBOX_EXPAND
-                if (useHyperOs && appliedHyperOsThisBoot.add(profile.packageName)) {
-                    shizukuEngine.applyPersistentFullscreenOverrides(
-                        packageName = profile.packageName,
-                        enabled = true,
-                        useHyperOsNative = true,
-                        forceResizable = profile.forceResizable
-                    )
-                }
                 applyShizukuRotationForProfile(profile)
             } else {
                 sensorRotationTracker.stop()
@@ -571,6 +658,8 @@ class ForceController(
         overlayEngine.clear()
         floatingOverlay.hide()
         shizukuEngine.forceUnlockRotationBlocking()
+        activeForcedPackage = null
+        manualRotationPackage = null
         hasAnyRuntimeOverrideActive = false
     }
 

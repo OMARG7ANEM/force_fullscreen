@@ -18,8 +18,9 @@ class FullStageTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val app = application as? FullStageApp ?: return
-        app.forceController.toggleMasterEnabled()
-        syncTile()
+        app.forceController.toggleMasterEnabled {
+            syncTile()
+        }
     }
 
     private fun syncTile() {

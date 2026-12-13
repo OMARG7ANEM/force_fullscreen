@@ -53,13 +53,14 @@ class ShizukuEngine(private val context: Context) {
     private var hasAppliedDpiOverride: Boolean = false
     private var lastAppliedDpi: Int? = null
 
-    private var originalIgnoreOrientationRequest: Boolean? = null
-    private var hasChangedIgnoreOrientationRequest: Boolean = false
     private var hasLockedFixedRotation: Boolean = false
     @Volatile
     private var currentLockedRotation: Int? = null
     private var originalAccelerometerRotation: String? = null
-    private var hasModifiedLetterboxStyle: Boolean = false
+    @Volatile
+    private var hasRunStartupCleanup: Boolean = false
+    @Volatile
+    var isSessionActiveProvider: () -> Boolean = { false }
 
     @Volatile
     private var lastExecutionLog: String = "(no Save & Test run yet)"
@@ -80,15 +81,22 @@ class ShizukuEngine(private val context: Context) {
                 shellService = IShellService.Stub.asInterface(service)
                 _status.value = ShizukuStatus.READY
                 Log.i(TAG, "Shizuku ShellService connected")
-                // Background setup: clear any leftover display rotation lock AND whitelist FullStage
-                // from Doze/HyperOS background killing so it keeps working even when swiped from Recents.
+                // Background setup: whitelist FullStage from Doze/HyperOS background killing,
+                // and clear any leftover rotation lock ONLY once on initial startup when idle.
                 val svc = shellService
                 val pkg = context.packageName
+                val shouldUnlockLeftover = !hasRunStartupCleanup && !isSessionActiveProvider()
+                hasRunStartupCleanup = true
                 Thread {
                     runCatching {
-                        svc?.exec(
+                        val unlockPart = if (shouldUnlockLeftover) {
                             "wm fixed-to-user-rotation -d 0 default 2>/dev/null; " +
-                                "wm user-rotation -d 0 free 2>/dev/null; " +
+                                "wm user-rotation -d 0 free 2>/dev/null; "
+                        } else {
+                            ""
+                        }
+                        svc?.exec(
+                            unlockPart +
                                 "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
                                 "am set-standby-bucket $pkg active 2>/dev/null; " +
                                 "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
@@ -479,34 +487,23 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Strategy 3 (LETTERBOX_EXPAND):
-     * Widens Android's letterbox aspect ratio configuration via `cmd window set-letterbox-style`.
+     * Checks if Xiaomi HyperOS `miui_embedding_window` already has [packageName] enabled (`->true`),
+     * so we never unnecessarily re-apply it while the app is open in the foreground.
      */
-    suspend fun enableExpandedLetterboxStyle(): Boolean {
-        if (!isReady()) return false
-        return mutex.withLock {
-            val cmd = listOf(
-                "cmd window set-letterbox-style --aspectRatio 1.0",
-                "cmd window set-letterbox-style --defaultMinAspectRatioForUnresizableApps 1.0",
-                "cmd window set-letterbox-style --isUserAppAspectRatioFullscreenEnabled true",
-                "cmd window set-letterbox-style --isSplitScreenAspectRatioForUnresizableAppsEnabled true"
-            ).joinToString("; ")
-            val ok = exec(cmd).isSuccess
-            hasModifiedLetterboxStyle = true
-            ok
-        }
+    suspend fun isHyperOsEmbeddingEnabled(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        if (!SAFE_PKG_REGEX.matches(packageName) || !isReady()) return@withContext false
+        val out = exec("cmd miui_embedding_window list $packageName 2>&1").getOrNull().orEmpty()
+        out.contains("$packageName->true")
     }
 
     /**
-     * Restores all temporary display/window overrides (rotation lock, letterbox, density)
+     * Restores all temporary display/window overrides (rotation lock, density)
      * back to the tablet's normal state.
      */
     suspend fun restoreAllDisplayOverrides() {
         if (!isReady()) {
             hasLockedFixedRotation = false
             currentLockedRotation = null
-            hasChangedIgnoreOrientationRequest = false
-            hasModifiedLetterboxStyle = false
             hasAppliedDpiOverride = false
             lastAppliedDpi = null
             return
@@ -521,15 +518,6 @@ class ShizukuEngine(private val context: Context) {
                 hasLockedFixedRotation = false
                 currentLockedRotation = null
             }
-            if (hasChangedIgnoreOrientationRequest) {
-                val restoreVal = if (originalIgnoreOrientationRequest != false) "true" else "false"
-                cmds.add("wm set-ignore-orientation-request -d 0 $restoreVal")
-                hasChangedIgnoreOrientationRequest = false
-            }
-            if (hasModifiedLetterboxStyle) {
-                cmds.add("cmd window reset-letterbox-style")
-                hasModifiedLetterboxStyle = false
-            }
             if (hasAppliedDpiOverride) {
                 val dpiCmd = if (originalOverrideDpi != null) {
                     "wm density $originalOverrideDpi"
@@ -543,16 +531,6 @@ class ShizukuEngine(private val context: Context) {
             if (cmds.isNotEmpty()) {
                 exec(cmds.joinToString("; "))
             }
-        }
-    }
-
-    private suspend fun cacheIgnoreOrientationDefault() {
-        if (originalIgnoreOrientationRequest != null) return
-        val currentOut = exec("wm get-ignore-orientation-request -d 0").getOrNull().orEmpty()
-        originalIgnoreOrientationRequest = when {
-            currentOut.contains("true", ignoreCase = true) -> true
-            currentOut.contains("false", ignoreCase = true) -> false
-            else -> true
         }
     }
 

@@ -49,6 +49,9 @@ class ProfileRepository(context: Context) {
     private val _recentPackages = MutableStateFlow<List<String>>(emptyList())
     val recentPackages: StateFlow<List<String>> = _recentPackages.asStateFlow()
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     init {
         scope.launch {
             dataStore.data.map { prefs ->
@@ -81,6 +84,7 @@ class ProfileRepository(context: Context) {
             }.collect { (decodedProfiles, decodedSettings) ->
                 _profiles.value = decodedProfiles
                 _settings.value = decodedSettings
+                _isLoaded.value = true
             }
         }
     }

@@ -19,8 +19,9 @@ class RotateNowTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val app = application as? FullStageApp ?: return
-        app.forceController.rotateActiveAppManually()
-        syncTile()
+        app.forceController.rotateActiveAppManually {
+            syncTile()
+        }
     }
 
     private fun syncTile() {

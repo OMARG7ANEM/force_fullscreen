@@ -3,9 +3,11 @@ package com.fullstage.tablet.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.fullstage.tablet.FullStageApp
 
 /**
- * Restarts FullStage's quiet background service automatically after tablet reboot.
+ * Re-initializes Shizuku connection after reboot and only starts the foreground
+ * notification service if the user explicitly enabled Persistent Notification.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -14,7 +16,12 @@ class BootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
-            FullStageKeepAliveService.start(ctx)
+            val app = ctx.applicationContext as? FullStageApp
+            app?.shizukuEngine?.refreshStatus()
+            val s = app?.repository?.settings?.value
+            if (s != null && s.masterEnabled && s.persistentNotificationEnabled) {
+                FullStageKeepAliveService.start(ctx)
+            }
         }
     }
 }

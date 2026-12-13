@@ -365,6 +365,7 @@ fun FullStageScreen(
             profileCount = profiles.size,
             onDefaultOrientationChange = { viewModel.setDefaultOrientationMode(it) },
             onDefaultDpiChange = { viewModel.setDefaultDpiScalePercent(it) },
+            onTogglePersistentNotification = { viewModel.setPersistentNotificationEnabled(it) },
             onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
             onExportBackup = {
                 showSettingsDialog = false
@@ -659,6 +660,7 @@ private fun FullStageSettingsDialog(
     profileCount: Int,
     onDefaultOrientationChange: (OrientationMode) -> Unit,
     onDefaultDpiChange: (Int) -> Unit,
+    onTogglePersistentNotification: (Boolean) -> Unit,
     onToggleDeveloperTools: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -735,6 +737,29 @@ private fun FullStageSettingsDialog(
                 }
 
                 HorizontalDivider()
+
+                // Persistent Background Notification (OFF by default — App Monitor + Shizuku whitelist keep it alive cleanly)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Background Notification",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Off by default. Turn on only if HyperOS kills FullStage in the background.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.persistentNotificationEnabled,
+                        onCheckedChange = onTogglePersistentNotification
+                    )
+                }
 
                 // Developer Tools
                 Row(

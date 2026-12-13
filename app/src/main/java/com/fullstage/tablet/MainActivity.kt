@@ -21,8 +21,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if ((application as? FullStageApp)?.repository?.settings?.value?.masterEnabled != false) {
+        val app = application as? FullStageApp
+        val s = app?.repository?.settings?.value
+        if (s != null && s.masterEnabled && s.persistentNotificationEnabled) {
             FullStageKeepAliveService.start(this)
+        } else {
+            FullStageKeepAliveService.stop(this)
         }
         setContent {
             FullStageTheme {
@@ -40,8 +44,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSystemState()
         viewModel.forceController.onReturnedToFullStage()
-        if ((application as? FullStageApp)?.repository?.settings?.value?.masterEnabled == true) {
+        val s = (application as? FullStageApp)?.repository?.settings?.value
+        if (s != null && s.masterEnabled && s.persistentNotificationEnabled) {
             FullStageKeepAliveService.start(this)
+        } else {
+            FullStageKeepAliveService.stop(this)
         }
     }
 

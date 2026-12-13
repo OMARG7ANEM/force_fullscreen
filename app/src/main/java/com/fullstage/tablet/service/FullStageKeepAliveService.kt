@@ -102,12 +102,16 @@ class FullStageKeepAliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // User swiped FullStage away from Recent Apps — keep running quietly in the background!
+        // User swiped FullStage away from Recent Apps — keep Shizuku active, and only restart
+        // the foreground notification service if the user explicitly enabled Background Notification.
         super.onTaskRemoved(rootIntent)
-        val app = application as? FullStageApp
-        if (app != null && app.repository.settings.value.masterEnabled) {
+        val app = application as? FullStageApp ?: return
+        val s = app.repository.settings.value
+        if (s.masterEnabled) {
             app.shizukuEngine.refreshStatus()
-            start(this)
+            if (s.persistentNotificationEnabled) {
+                start(this)
+            }
         }
     }
 

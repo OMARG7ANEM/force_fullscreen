@@ -128,6 +128,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setPersistentNotificationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(persistentNotificationEnabled = enabled) }
+            if (enabled && repository.settings.value.masterEnabled) {
+                com.fullstage.tablet.service.FullStageKeepAliveService.start(app)
+            } else {
+                com.fullstage.tablet.service.FullStageKeepAliveService.stop(app)
+            }
+        }
+    }
+
     fun setDefaultOrientationMode(mode: OrientationMode) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(defaultOrientationMode = mode) }

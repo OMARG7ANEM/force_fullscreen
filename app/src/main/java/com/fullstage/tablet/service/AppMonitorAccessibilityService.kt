@@ -60,8 +60,11 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         val app = application as? FullStageApp
         if (app != null) {
             app.shizukuEngine.refreshStatus()
-            if (app.repository.settings.value.masterEnabled) {
+            val s = app.repository.settings.value
+            if (s.masterEnabled && s.persistentNotificationEnabled) {
                 FullStageKeepAliveService.start(this)
+            } else {
+                FullStageKeepAliveService.stop(this)
             }
         }
     }

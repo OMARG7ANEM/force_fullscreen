@@ -426,8 +426,12 @@ class ForceController(
                 appliedHyperOsThisBoot.clear()
                 restoreNormalState(forceUnlock = true)
             } else {
-                FullStageKeepAliveService.start(context)
-                FullStageKeepAliveService.refreshNotification(context)
+                if (repository.settings.value.persistentNotificationEnabled) {
+                    FullStageKeepAliveService.start(context)
+                    FullStageKeepAliveService.refreshNotification(context)
+                } else {
+                    FullStageKeepAliveService.stop(context)
+                }
                 val activePkg = activeForcedPackage ?: shizukuEngine.getTopResumedPackage()
                 if (activePkg != null) {
                     val profile = repository.getProfile(activePkg)

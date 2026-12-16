@@ -19,14 +19,12 @@ import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * Compact, draggable floating pill shown while a forced app is active.
- * Lets the user instantly pause forcing or tune per-app DPI scale (+/- 5%)
- * without leaving the app if any screen or button looks cramped.
+ * Compact, draggable floating pill shown while a forced app is active (optional, off by default).
+ * Lets the user instantly rotate or pause forcing without leaving the app.
  */
 class FloatingControlOverlay(
     private val context: Context,
     private val onTogglePause: () -> Unit,
-    private val onAdjustDpi: (deltaPercent: Int) -> Unit,
     private val onRotateToggle: () -> Unit
 ) {
 
@@ -43,18 +41,15 @@ class FloatingControlOverlay(
     private var isExpanded = false
 
     private var lastPaused = false
-    private var lastDpiPercent = 100
     private var lastShizukuReady = false
 
     fun showOrUpdate(
         isPaused: Boolean,
-        dpiScalePercent: Int,
         shizukuReady: Boolean
     ) {
         if (!Settings.canDrawOverlays(context)) return
 
         lastPaused = isPaused
-        lastDpiPercent = dpiScalePercent
         lastShizukuReady = shizukuReady
 
         mainHandler.post {
@@ -164,11 +159,7 @@ class FloatingControlOverlay(
         container.removeAllViews()
 
         if (!isExpanded) {
-            val badgeText = when {
-                lastPaused -> "FS ⏸"
-                lastDpiPercent == 100 -> "FS ↻"
-                else -> "FS ${lastDpiPercent}%"
-            }
+            val badgeText = if (lastPaused) "FS ⏸" else "FS ↻"
             val pill = makeChip(
                 text = badgeText,
                 textColor = if (lastPaused) Color.parseColor("#FBBF24") else Color.parseColor("#93C5FD")
@@ -198,29 +189,6 @@ class FloatingControlOverlay(
             onTogglePause()
         }
         container.addView(pauseBtn)
-
-        // DPI - / + controls (available when Shizuku is active)
-        if (lastShizukuReady) {
-            container.addView(makeDivider())
-            container.addView(
-                makeChip(text = "A-", textColor = Color.WHITE) {
-                    onAdjustDpi(-5)
-                }
-            )
-            container.addView(
-                TextView(context).apply {
-                    text = "${lastDpiPercent}%"
-                    setTextColor(Color.parseColor("#93C5FD"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(6), dp(2), dp(6), dp(2))
-                }
-            )
-            container.addView(
-                makeChip(text = "A+", textColor = Color.WHITE) {
-                    onAdjustDpi(+5)
-                }
-            )
-        }
 
         container.addView(makeDivider())
         container.addView(

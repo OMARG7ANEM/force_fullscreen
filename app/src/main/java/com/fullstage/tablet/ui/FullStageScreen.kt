@@ -50,7 +50,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -79,7 +78,6 @@ import com.fullstage.tablet.data.GlobalSettings
 import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.data.ShizukuStatus
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -364,7 +362,6 @@ fun FullStageScreen(
             settings = settings,
             profileCount = profiles.size,
             onDefaultOrientationChange = { viewModel.setDefaultOrientationMode(it) },
-            onDefaultDpiChange = { viewModel.setDefaultDpiScalePercent(it) },
             onToggleInstantLaunch = { viewModel.setInstantLaunchEnabled(it) },
             onTogglePersistentNotification = { viewModel.setPersistentNotificationEnabled(it) },
             onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
@@ -381,7 +378,7 @@ fun FullStageScreen(
                 scope.launch {
                     val ok = viewModel.emergencyResetDisplay()
                     snackbarHostState.showSnackbar(
-                        if (ok) "Display DPI and rotation restored to tablet defaults."
+                        if (ok) "Display rotation and defaults restored."
                         else "Shizuku is not connected — unable to reset display."
                     )
                 }
@@ -634,8 +631,7 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        val dpiLabel = if (profile.dpiScalePercent == 100) "120Hz" else "${profile.dpiScalePercent}% DPI"
-                        "${profile.orientationMode.label} • $dpiLabel"
+                        "${profile.orientationMode.label} • 120Hz"
                     } else {
                         appInfo.packageName
                     },
@@ -670,7 +666,6 @@ private fun FullStageSettingsDialog(
     settings: GlobalSettings,
     profileCount: Int,
     onDefaultOrientationChange: (OrientationMode) -> Unit,
-    onDefaultDpiChange: (Int) -> Unit,
     onToggleInstantLaunch: (Boolean) -> Unit,
     onTogglePersistentNotification: (Boolean) -> Unit,
     onToggleDeveloperTools: (Boolean) -> Unit,
@@ -690,7 +685,7 @@ private fun FullStageSettingsDialog(
                 // Default Preset for New Apps
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Default Preset for Newly Added Apps",
+                        text = "Default Rotation for Newly Added Apps",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -706,21 +701,6 @@ private fun FullStageSettingsDialog(
                             )
                         }
                     }
-                    Text(
-                        text = "Default UI Scale (DPI): ${settings.defaultDpiScalePercent}%" +
-                            if (settings.defaultDpiScalePercent == 100) " (Native 120Hz)" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.defaultDpiScalePercent.toFloat(),
-                        onValueChange = { raw ->
-                            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(65, 115)
-                            onDefaultDpiChange(snapped)
-                        },
-                        valueRange = 65f..115f,
-                        steps = 9
-                    )
                 }
 
                 HorizontalDivider()
@@ -826,7 +806,7 @@ private fun FullStageSettingsDialog(
                     onClick = onResetDisplayNow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Reset Display DPI & Rotation Now")
+                    Text("Reset Display Rotation Now")
                 }
 
                 Text(
@@ -856,7 +836,7 @@ private fun ShizukuGuideDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Shizuku unlocks native HyperOS fullscreen (`miui_embedding_window`), 4-way zero-overlay rotation, and safe per-app DPI scaling."
+                    "Shizuku unlocks native HyperOS fullscreen (`miui_embedding_window`) and 4-way zero-overlay 120Hz rotation."
                 )
                 Text("1. Open Shizuku and make sure it says 'Shizuku is running'.")
                 Text("2. Tap 'Retry / Authorize' below to grant FullStage permission.")

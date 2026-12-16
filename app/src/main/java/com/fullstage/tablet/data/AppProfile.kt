@@ -75,12 +75,6 @@ data class AppProfile(
     val forceMode: ForceMode = ForceMode.AUTO_HYBRID,
     val strategy: FullscreenStrategy = FullscreenStrategy.HYPEROS_NATIVE,
     val orientationMode: OrientationMode = OrientationMode.FULL_SENSOR,
-    /**
-     * Percentage of the tablet's base DPI (65..115).
-     * Default 100% = untouched (zero wm density transitions = zero lag).
-     * Lower to 80%-90% only for apps whose buttons clip vertically in landscape.
-     */
-    val dpiScalePercent: Int = 100,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FULLSCREEN,
     val forceResizable: Boolean = true,
     /**
@@ -100,7 +94,6 @@ data class AppProfile(
 data class GlobalSettings(
     val masterEnabled: Boolean = true,
     val defaultOrientationMode: OrientationMode = OrientationMode.FULL_SENSOR,
-    val defaultDpiScalePercent: Int = 100,
     val restoreDelayMs: Long = 250L,
     val floatingBubbleEnabled: Boolean = true,
     val instantLaunchEnabled: Boolean = true,
@@ -127,8 +120,5 @@ data class ActiveSessionState(
     val activeAppName: String? = null,
     val isPausedForCurrentApp: Boolean = false,
     val usingShizuku: Boolean = false,
-    val usingOverlay: Boolean = false,
-    val appliedDpi: Int? = null,
-    val baseDpi: Int? = null,
-    val currentDpiScalePercent: Int = 100
+    val usingOverlay: Boolean = false
 )

@@ -96,8 +96,7 @@ class ProfileRepository(context: Context) {
         return _profiles.value[packageName] ?: AppProfile(
             packageName = packageName,
             enabled = false,
-            orientationMode = currentSettings.defaultOrientationMode,
-            dpiScalePercent = currentSettings.defaultDpiScalePercent
+            orientationMode = currentSettings.defaultOrientationMode
         )
     }
 
@@ -137,14 +136,6 @@ class ProfileRepository(context: Context) {
     suspend fun setAppEnabled(packageName: String, enabled: Boolean) {
         val current = getOrCreateDefaultProfile(packageName)
         saveProfile(current.copy(enabled = enabled))
-    }
-
-    suspend fun adjustDpiScale(packageName: String, deltaPercent: Int): AppProfile {
-        val current = getOrCreateDefaultProfile(packageName)
-        val clamped = (current.dpiScalePercent + deltaPercent).coerceIn(65, 115)
-        val updated = current.copy(dpiScalePercent = clamped)
-        saveProfile(updated)
-        return updated
     }
 
     suspend fun updateSettings(transform: (GlobalSettings) -> GlobalSettings) {

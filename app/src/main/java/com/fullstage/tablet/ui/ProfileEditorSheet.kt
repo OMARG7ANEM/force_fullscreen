@@ -26,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,7 +48,6 @@ import com.fullstage.tablet.data.ForceMode
 import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.OrientationMode
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -130,26 +128,11 @@ fun ProfileEditorSheet(
                             forceMode = ForceMode.AUTO_HYBRID,
                             strategy = FullscreenStrategy.HYPEROS_NATIVE,
                             orientationMode = OrientationMode.FULL_SENSOR,
-                            dpiScalePercent = 100,
                             lockLandscapeWhileOpen = true,
                             showFloatingToggle = false
                         )
                     },
-                    label = { Text("Balanced 120Hz") }
-                )
-                AssistChip(
-                    onClick = {
-                        draft = draft.copy(
-                            enabled = true,
-                            forceMode = ForceMode.AUTO_HYBRID,
-                            strategy = FullscreenStrategy.HYPEROS_NATIVE,
-                            orientationMode = OrientationMode.FULL_SENSOR,
-                            dpiScalePercent = 85,
-                            lockLandscapeWhileOpen = true,
-                            showFloatingToggle = false
-                        )
-                    },
-                    label = { Text("Compact UI (85%)") }
+                    label = { Text("Free Rotate (120Hz)") }
                 )
                 AssistChip(
                     onClick = {
@@ -158,12 +141,24 @@ fun ProfileEditorSheet(
                             forceMode = ForceMode.AUTO_HYBRID,
                             strategy = FullscreenStrategy.HYPEROS_NATIVE,
                             orientationMode = OrientationMode.SENSOR_LANDSCAPE,
-                            dpiScalePercent = 100,
                             lockLandscapeWhileOpen = true,
                             showFloatingToggle = false
                         )
                     },
                     label = { Text("Landscape Lock") }
+                )
+                AssistChip(
+                    onClick = {
+                        draft = draft.copy(
+                            enabled = true,
+                            forceMode = ForceMode.AUTO_HYBRID,
+                            strategy = FullscreenStrategy.HYPEROS_NATIVE,
+                            orientationMode = OrientationMode.FULL_SENSOR,
+                            lockLandscapeWhileOpen = true,
+                            showFloatingToggle = true
+                        )
+                    },
+                    label = { Text("Free Rotate + Pill") }
                 )
             }
 
@@ -194,35 +189,6 @@ fun ProfileEditorSheet(
                 }
             }
 
-            // Per-App DPI / UI Scale Slider
-            SectionHeader(
-                "UI Scale (DPI): ${draft.dpiScalePercent}%" +
-                    if (draft.dpiScalePercent == 100) " (Native • Smoothest)" else "",
-                if (draft.dpiScalePercent == 100) {
-                    "Native 100% keeps 0ms switches and zero redraws. Lower to 80%–90% if an app's icons or buttons look oversized."
-                } else {
-                    "Rescales UI smoothly after launch and safely restores native DPI after your Home gesture finishes."
-                }
-            )
-            Slider(
-                value = draft.dpiScalePercent.toFloat(),
-                onValueChange = { raw ->
-                    val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(65, 115)
-                    draft = draft.copy(dpiScalePercent = snapped)
-                },
-                valueRange = 65f..115f,
-                steps = 9
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("65%", style = MaterialTheme.typography.labelSmall)
-                Text("85%", style = MaterialTheme.typography.labelSmall)
-                Text("100% (Native)", style = MaterialTheme.typography.labelSmall)
-                Text("115%", style = MaterialTheme.typography.labelSmall)
-            }
-
             HorizontalDivider()
 
             ToggleRow(
@@ -234,7 +200,7 @@ fun ProfileEditorSheet(
 
             ToggleRow(
                 title = "Floating Quick-Toggle Pill",
-                subtitle = "Off by default for maximum 120Hz smoothness. Turn on for an in-app ↻ Rotate & DPI pill.",
+                subtitle = "Off by default for maximum 120Hz smoothness. Turn on for an in-app ↻ Rotate & Pause pill.",
                 checked = draft.showFloatingToggle,
                 onCheckedChange = { draft = draft.copy(showFloatingToggle = it) }
             )

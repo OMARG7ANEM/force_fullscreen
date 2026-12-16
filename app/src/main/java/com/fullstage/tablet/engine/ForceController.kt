@@ -21,7 +21,6 @@ import com.fullstage.tablet.service.FullStageKeepAliveService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,8 +28,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Zero-delay, zero-lag orchestrator for Xiaomi HyperOS / Android 13–17 tablets:
@@ -66,13 +63,9 @@ class ForceController(
     private val homeLauncherPackages: Set<String> by lazy { resolveHomeLauncherPackages() }
 
     private var pendingTransitionJob: Job? = null
-    private var pendingDpiApplyJob: Job? = null
-    private val isRestoringDpi = AtomicBoolean(false)
 
     @Volatile
     private var activeForcedPackage: String? = null
-    @Volatile
-    private var activeDpiPackage: String? = null
     @Volatile
     private var manualRotationPackage: String? = null
     @Volatile
@@ -84,19 +77,12 @@ class ForceController(
     private var launchGraceUntilMs: Long = 0L
     @Volatile
     private var pendingLaunchPackage: String? = null
-    @Volatile
-    private var densitySettlingUntilMs: Long = 0L
-    @Volatile
-    private var recentlyExitedDpiPackage: String? = null
-    @Volatile
-    private var suppressDpiReenterUntilMs: Long = 0L
     private val pausedPackages = mutableSetOf<String>()
     private val appliedHyperOsThisBoot = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val floatingOverlay = FloatingControlOverlay(
         context = context,
         onTogglePause = { togglePauseForActiveApp() },
-        onAdjustDpi = { delta -> adjustActiveAppDpi(delta) },
         onRotateToggle = { rotateActiveAppManually() }
     )
 
@@ -195,12 +181,9 @@ class ForceController(
      * (horizontal if horizontal, vertical if vertical) with 4-way sensor tracking, so tapping
      * any forced portrait-only app starts on Frame #1 in the right orientation with 0ms flash!
      */
-    private suspend fun enterHomePreArm(skipDensityRestore: Boolean = false) {
+    private suspend fun enterHomePreArm() {
         overlayEngine.clear()
         floatingOverlay.hide()
-        if (!skipDensityRestore) {
-            shizukuEngine.restoreDensity()
-        }
 
         val curRot = shizukuEngine.getCurrentDisplayRotation()
         lastNonForcedRotation = curRot
@@ -230,7 +213,7 @@ class ForceController(
             sensorRotationTracker.stop()
         }
 
-        _session.value = ActiveSessionState(baseDpi = shizukuEngine.getCachedBaseDpi())
+        _session.value = ActiveSessionState()
     }
 
     fun onInstantLaunchSettingChanged(enabled: Boolean) {
@@ -241,21 +224,12 @@ class ForceController(
     }
 
     fun onReturnedToFullStage() {
-        val now = SystemClock.elapsedRealtime()
-        if (now < launchGraceUntilMs) {
+        if (SystemClock.elapsedRealtime() < launchGraceUntilMs) {
             Log.d(TAG, "Ignoring FullStage window event during launch grace window")
             return
         }
         pendingTransitionJob?.cancel()
-        pendingDpiApplyJob?.cancel()
-        val exitedDpi = activeDpiPackage
-        if (exitedDpi != null || shizukuEngine.hasCustomDpiApplied()) {
-            recentlyExitedDpiPackage = exitedDpi ?: activeForcedPackage
-            suppressDpiReenterUntilMs = now + 2600L
-            densitySettlingUntilMs = now + 1800L
-        }
         activeForcedPackage = null
-        activeDpiPackage = null
         manualRotationPackage = null
         isPreArmedOnHome = false
         pendingLaunchPackage = null
@@ -265,37 +239,27 @@ class ForceController(
 
     fun onScreenOff() {
         pendingTransitionJob?.cancel()
-        pendingDpiApplyJob?.cancel()
         launchGraceUntilMs = 0L
         pendingLaunchPackage = null
         activeForcedPackage = null
-        activeDpiPackage = null
         manualRotationPackage = null
-        recentlyExitedDpiPackage = null
-        suppressDpiReenterUntilMs = 0L
-        densitySettlingUntilMs = 0L
         isPreArmedOnHome = false
         restoreNormalState(forceUnlock = true)
     }
 
     suspend fun emergencyResetDisplay(): Boolean {
         pendingTransitionJob?.cancel()
-        pendingDpiApplyJob?.cancel()
         sensorRotationTracker.stop()
         overlayEngine.clear()
         floatingOverlay.hide()
         launchGraceUntilMs = 0L
         pendingLaunchPackage = null
         activeForcedPackage = null
-        activeDpiPackage = null
         manualRotationPackage = null
-        recentlyExitedDpiPackage = null
-        suppressDpiReenterUntilMs = 0L
-        densitySettlingUntilMs = 0L
         isPreArmedOnHome = false
         hasAnyRuntimeOverrideActive = false
         val ok = shizukuEngine.emergencyResetDisplay()
-        _session.value = ActiveSessionState(baseDpi = shizukuEngine.getCachedBaseDpi())
+        _session.value = ActiveSessionState()
         return ok
     }
 
@@ -315,7 +279,7 @@ class ForceController(
         }
 
         // Still inside the active forced or manually-rotated app (e.g., switching tabs) -> keep active
-        // and cancel any pending exit check immediately without touching staged DPI work.
+        // and immediately cancel any pending exit debounce check.
         if (hasAnyRuntimeOverrideActive &&
             (packageName == activeForcedPackage || packageName == manualRotationPackage)
         ) {
@@ -334,39 +298,15 @@ class ForceController(
             val settings = repository.settings.value
             val profile = repository.getProfile(packageName)
 
-            // 0. Anti-reopen guard for a DPI-scaled app we JUST exited:
-            //    When `wm density reset` runs on Home, the background app & launcher recreate
-            //    their Activities and emit phantom TYPE_WINDOW_STATE_CHANGED events. Wait for
-            //    restore + launcher redraw to settle and confirm the app is genuinely focused!
-            if (packageName == recentlyExitedDpiPackage &&
-                SystemClock.elapsedRealtime() < suppressDpiReenterUntilMs
-            ) {
-                while (isRestoringDpi.get()) {
-                    delay(80L)
-                }
-                delay(750L)
-                val confirmedTop = shizukuEngine.getTopResumedPackage()
-                if (confirmedTop != packageName) {
-                    Log.d(TAG, "Suppressed phantom DPI re-entry for $packageName (top=$confirmedTop)")
-                    return@launch
-                }
-                recentlyExitedDpiPackage = null
-                suppressDpiReenterUntilMs = 0L
-            }
-
             // 1. Entering a forced app!
             if (settings.masterEnabled && profile != null && profile.enabled) {
-                while (isRestoringDpi.get()) {
-                    delay(60L)
-                }
                 val cameFromPreArm = isPreArmedOnHome
                 isPreArmedOnHome = false
                 manualRotationPackage = null
                 activeForcedPackage = packageName
                 applyRuntimeSession(
                     profile = profile,
-                    keepCurrentLockedOrientation = cameFromPreArm,
-                    stageDpiApply = true
+                    keepCurrentLockedOrientation = cameFromPreArm
                 )
                 return@launch
             }
@@ -374,12 +314,8 @@ class ForceController(
             // 2. User just left Pre-Armed Home Screen into a NORMAL non-forced app (Chrome, YouTube, etc.)
             //    -> Immediately unlock in ~1ms with ZERO delay so normal apps behave 100% natively!
             if (isPreArmedOnHome && packageName !in homeLauncherPackages) {
-                while (isRestoringDpi.get()) {
-                    delay(60L)
-                }
                 isPreArmedOnHome = false
                 activeForcedPackage = null
-                activeDpiPackage = null
                 manualRotationPackage = null
                 restoreNormalState(forceUnlock = true)
                 return@launch
@@ -388,7 +324,6 @@ class ForceController(
             // 3. Entering Home Screen while idle (from a normal app or unlock) -> Pre-Arm for 0ms next launch!
             val trackedPkg = activeForcedPackage ?: manualRotationPackage
             if (trackedPkg == null && !hasAnyRuntimeOverrideActive) {
-                if (isRestoringDpi.get()) return@launch
                 lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
                 if (packageName in homeLauncherPackages && shouldPreArmOnHome()) {
                     enterHomePreArm()
@@ -396,25 +331,10 @@ class ForceController(
                 return@launch
             }
 
-            // 4. A forced (or manually-rotated) app IS active: debounce cleanly, then verify against
-            //    WindowManager/ActivityManager's REAL foreground app so transient overlays or
-            //    DPI recreation ripples never falsely unlock or abort HyperOS swipe-to-Home gestures.
-            val hasActiveDpi = activeDpiPackage != null || shizukuEngine.hasCustomDpiApplied()
-            val baseDebounceMs = if (hasActiveDpi) {
-                // Allow HyperOS swipe-up-to-Home / app-switch gesture animation (~400-500ms)
-                // to complete 100% BEFORE restoring display density.
-                700L
-            } else {
-                settings.restoreDelayMs.coerceIn(160L, 300L)
-            }
-            val settleRemainingMs = (densitySettlingUntilMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            val waitMs = if (settleRemainingMs > 0L) {
-                maxOf(baseDebounceMs, settleRemainingMs.coerceAtMost(1200L) + 450L)
-            } else {
-                baseDebounceMs
-            }
-            delay(waitMs)
-
+            // 4. A forced (or manually-rotated) app IS active: debounce briefly, then verify against
+            //    WindowManager/ActivityManager's REAL foreground app so transient Xiaomi overlays/popups
+            //    never falsely unlock rotation.
+            delay(settings.restoreDelayMs.coerceIn(160L, 300L))
             val realTopPkg = shizukuEngine.getTopResumedPackage()
             if (trackedPkg != null && realTopPkg == trackedPkg) {
                 Log.d(TAG, "Ignored transient window event from $packageName; $trackedPkg is still focused")
@@ -428,73 +348,25 @@ class ForceController(
                     isPreArmedOnHome = false
                     manualRotationPackage = null
                     activeForcedPackage = realTopPkg
-                    applyRuntimeSession(realProfile, stageDpiApply = true)
+                    applyRuntimeSession(realProfile)
                     return@launch
                 }
             }
 
             // User genuinely exited the forced app!
-            val exitedDpiPkg = activeDpiPackage ?: if (shizukuEngine.hasCustomDpiApplied()) trackedPkg else null
-            pendingDpiApplyJob?.cancel()
             activeForcedPackage = null
-            activeDpiPackage = null
             manualRotationPackage = null
 
+            // If user exited to Home Screen and Instant Launch is enabled -> smoothly enter Home Pre-Arm
+            // (all 4 physical rotations free, zero lock feel, and next forced app opens at 0ms!).
             val landedOnHome = (realTopPkg ?: packageName) in homeLauncherPackages
-
-            if (exitedDpiPkg != null) {
-                // Atomic, non-cancellable DPI restore so background recreation events can NEVER
-                // interrupt cleanup or cause an infinite re-open loop on HyperOS Home.
-                withContext(NonCancellable) {
-                    isRestoringDpi.set(true)
-                    try {
-                        val exitNow = SystemClock.elapsedRealtime()
-                        recentlyExitedDpiPackage = exitedDpiPkg
-                        suppressDpiReenterUntilMs = exitNow + 2600L
-                        densitySettlingUntilMs = exitNow + 1800L
-
-                        sensorRotationTracker.stop()
-                        overlayEngine.clear()
-                        floatingOverlay.hide()
-                        isPreArmedOnHome = false
-
-                        shizukuEngine.forceUnlockRotation()
-                        shizukuEngine.restoreDensity()
-                        hasAnyRuntimeOverrideActive = false
-                        _session.value = ActiveSessionState(baseDpi = shizukuEngine.getCachedBaseDpi())
-
-                        // Give HyperOS Home Launcher time to rebuild cleanly at native DPI
-                        delay(500L)
-
-                        val postRestoreTop = shizukuEngine.getTopResumedPackage()
-                        if (landedOnHome && postRestoreTop == exitedDpiPkg) {
-                            // Safety guard: if launcher reload briefly exposed the exited app back over Home,
-                            // bring Home cleanly back to front once so the user stays on Home Screen.
-                            Log.w(TAG, "Post-DPI-restore guard: $exitedDpiPkg re-exposed over Home; returning to Home")
-                            shizukuEngine.goHome()
-                            delay(400L)
-                        }
-
-                        val finalTop = shizukuEngine.getTopResumedPackage()
-                        if (finalTop != null && finalTop in homeLauncherPackages && shouldPreArmOnHome()) {
-                            enterHomePreArm(skipDensityRestore = true)
-                        } else {
-                            lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
-                        }
-                    } finally {
-                        isRestoringDpi.set(false)
-                    }
-                }
+            if (landedOnHome && shouldPreArmOnHome()) {
+                enterHomePreArm()
             } else {
-                // Fast 100% DPI exit path (zero density change, zero extra latency!)
-                if (landedOnHome && shouldPreArmOnHome()) {
-                    enterHomePreArm(skipDensityRestore = true)
-                } else {
-                    isPreArmedOnHome = false
-                    restoreNormalState(forceUnlock = true)
-                    delay(120L)
-                    lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
-                }
+                isPreArmedOnHome = false
+                restoreNormalState(forceUnlock = true)
+                delay(120L)
+                lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
             }
         }
     }
@@ -537,12 +409,9 @@ class ForceController(
 
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
         pendingTransitionJob?.cancel()
-        pendingDpiApplyJob?.cancel()
-        recentlyExitedDpiPackage = null
-        suppressDpiReenterUntilMs = 0L
         lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
         pendingLaunchPackage = profile.packageName
-        launchGraceUntilMs = SystemClock.elapsedRealtime() + 3500L
+        launchGraceUntilMs = SystemClock.elapsedRealtime() + 3000L
         activeForcedPackage = profile.packageName
         manualRotationPackage = null
         isPreArmedOnHome = false
@@ -571,26 +440,9 @@ class ForceController(
                     applyShizukuRotationForProfile(profile, keepCurrentLockedOrientation = false)
                 }
 
-                var appliedDpi: Int? = null
-                var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
-                if (profile.dpiScalePercent != 100) {
-                    activeDpiPackage = profile.packageName
-                    densitySettlingUntilMs = SystemClock.elapsedRealtime() + 2600L
-                    val (t, b) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
-                    appliedDpi = t
-                    baseDpi = b
-                } else {
-                    activeDpiPackage = null
-                    if (shizukuEngine.hasCustomDpiApplied()) {
-                        densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-                        shizukuEngine.restoreDensity()
-                    }
-                }
-
                 if (profile.showFloatingToggle && repository.settings.value.floatingBubbleEnabled) {
                     floatingOverlay.showOrUpdate(
                         isPaused = false,
-                        dpiScalePercent = profile.dpiScalePercent,
                         shizukuReady = true
                     )
                 } else {
@@ -602,10 +454,7 @@ class ForceController(
                     activeAppName = appLabel,
                     isPausedForCurrentApp = false,
                     usingShizuku = true,
-                    usingOverlay = false,
-                    appliedDpi = appliedDpi,
-                    baseDpi = baseDpi,
-                    currentDpiScalePercent = profile.dpiScalePercent
+                    usingOverlay = false
                 )
 
                 FullStageKeepAliveService.refreshNotification(context)
@@ -632,8 +481,7 @@ class ForceController(
                     activeAppName = appLabel,
                     isPausedForCurrentApp = false,
                     usingShizuku = false,
-                    usingOverlay = true,
-                    currentDpiScalePercent = profile.dpiScalePercent
+                    usingOverlay = true
                 )
                 delay(120L)
                 onStandardLaunch()
@@ -711,13 +559,9 @@ class ForceController(
 
             if (!enabled) {
                 pendingTransitionJob?.cancel()
-                pendingDpiApplyJob?.cancel()
                 FullStageKeepAliveService.stop(context)
                 activeForcedPackage = null
-                activeDpiPackage = null
                 manualRotationPackage = null
-                recentlyExitedDpiPackage = null
-                suppressDpiReenterUntilMs = 0L
                 isPreArmedOnHome = false
                 appliedHyperOsThisBoot.clear()
                 restoreNormalState(forceUnlock = true)
@@ -815,27 +659,20 @@ class ForceController(
             val profile = repository.getProfile(pkg) ?: return@launch
             if (pausedPackages.contains(pkg)) {
                 pausedPackages.remove(pkg)
-                applyRuntimeSession(profile, stageDpiApply = false)
+                applyRuntimeSession(profile)
             } else {
                 pausedPackages.add(pkg)
-                pendingDpiApplyJob?.cancel()
                 sensorRotationTracker.stop()
                 overlayEngine.clear()
-                if (activeDpiPackage != null || shizukuEngine.hasCustomDpiApplied()) {
-                    densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-                }
-                activeDpiPackage = null
                 shizukuEngine.restoreAllDisplayOverrides()
                 _session.value = _session.value.copy(
                     isPausedForCurrentApp = true,
                     usingOverlay = false,
-                    usingShizuku = false,
-                    appliedDpi = shizukuEngine.getCachedBaseDpi()
+                    usingShizuku = false
                 )
                 if (profile.showFloatingToggle && repository.settings.value.floatingBubbleEnabled) {
                     floatingOverlay.showOrUpdate(
                         isPaused = true,
-                        dpiScalePercent = profile.dpiScalePercent,
                         shizukuReady = shizukuEngine.isReady()
                     )
                     hasAnyRuntimeOverrideActive = true
@@ -844,28 +681,10 @@ class ForceController(
         }
     }
 
-    fun adjustActiveAppDpi(deltaPercent: Int) {
-        val pkg = _session.value.activePackage ?: activeForcedPackage ?: return
-        scope.launch {
-            val updated = repository.adjustDpiScale(pkg, deltaPercent)
-            if (!pausedPackages.contains(pkg)) {
-                applyRuntimeSession(updated, stageDpiApply = false)
-            } else {
-                floatingOverlay.showOrUpdate(
-                    isPaused = true,
-                    dpiScalePercent = updated.dpiScalePercent,
-                    shizukuReady = shizukuEngine.isReady()
-                )
-            }
-        }
-    }
-
     private suspend fun applyRuntimeSession(
         profile: AppProfile,
-        keepCurrentLockedOrientation: Boolean = false,
-        stageDpiApply: Boolean = false
+        keepCurrentLockedOrientation: Boolean = false
     ) {
-        pendingDpiApplyJob?.cancel()
         val isPaused = pausedPackages.contains(profile.packageName)
         val settings = repository.settings.value
         val shizukuReady = shizukuEngine.isReady()
@@ -874,16 +693,11 @@ class ForceController(
         if (isPaused) {
             sensorRotationTracker.stop()
             overlayEngine.clear()
-            if (activeDpiPackage != null || shizukuEngine.hasCustomDpiApplied()) {
-                densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-            }
-            activeDpiPackage = null
             shizukuEngine.restoreAllDisplayOverrides()
             val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
             if (showPill) {
                 floatingOverlay.showOrUpdate(
                     isPaused = true,
-                    dpiScalePercent = profile.dpiScalePercent,
                     shizukuReady = shizukuReady
                 )
                 hasAnyRuntimeOverrideActive = true
@@ -894,9 +708,7 @@ class ForceController(
             _session.value = ActiveSessionState(
                 activePackage = profile.packageName,
                 activeAppName = appLabel,
-                isPausedForCurrentApp = true,
-                currentDpiScalePercent = profile.dpiScalePercent,
-                baseDpi = shizukuEngine.getCachedBaseDpi()
+                isPausedForCurrentApp = true
             )
             return
         }
@@ -908,13 +720,9 @@ class ForceController(
         val needsLandscapeLock = useShizuku &&
             profile.lockLandscapeWhileOpen &&
             profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN
-        val needsDpiChange = useShizuku && profile.dpiScalePercent != 100
         val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
 
-        hasAnyRuntimeOverrideActive = needsOverlay || needsLandscapeLock || needsDpiChange || showPill
-
-        var appliedDpi: Int? = null
-        var baseDpi: Int? = shizukuEngine.getCachedBaseDpi()
+        hasAnyRuntimeOverrideActive = needsOverlay || needsLandscapeLock || showPill
 
         if (useShizuku) {
             if (needsLandscapeLock) {
@@ -923,64 +731,8 @@ class ForceController(
                 sensorRotationTracker.stop()
                 shizukuEngine.forceUnlockRotation()
             }
-
-            if (needsDpiChange) {
-                if (stageDpiApply) {
-                    // Stage custom DPI cleanly AFTER Home's launch zoom animation finishes (~380ms)
-                    // and confirm the app is truly in the foreground so mid-animation density changes
-                    // never trigger glitches or ping-pong loops.
-                    val targetPkg = profile.packageName
-                    val targetPercent = profile.dpiScalePercent
-                    pendingDpiApplyJob = scope.launch {
-                        delay(380L)
-                        if (activeForcedPackage != targetPkg || pausedPackages.contains(targetPkg)) {
-                            return@launch
-                        }
-                        val realTop = shizukuEngine.getTopResumedPackage()
-                        if (realTop != null && realTop != targetPkg) {
-                            return@launch
-                        }
-                        activeDpiPackage = targetPkg
-                        densitySettlingUntilMs = SystemClock.elapsedRealtime() + 2000L
-                        val (t, b) = shizukuEngine.applyDpiScale(targetPercent)
-                        if (activeForcedPackage == targetPkg) {
-                            _session.value = _session.value.copy(
-                                appliedDpi = t,
-                                baseDpi = b ?: _session.value.baseDpi,
-                                currentDpiScalePercent = targetPercent
-                            )
-                        }
-                    }
-                } else {
-                    activeDpiPackage = profile.packageName
-                    densitySettlingUntilMs = SystemClock.elapsedRealtime() + 2000L
-                    val (target, base) = shizukuEngine.applyDpiScale(profile.dpiScalePercent)
-                    appliedDpi = target
-                    baseDpi = base
-                }
-            } else if (activeDpiPackage != null || shizukuEngine.hasCustomDpiApplied()) {
-                // Switching from a custom-DPI app directly into a 100% DPI app
-                val targetPkg = profile.packageName
-                if (stageDpiApply) {
-                    pendingDpiApplyJob = scope.launch {
-                        delay(380L)
-                        if (activeForcedPackage != targetPkg) return@launch
-                        activeDpiPackage = null
-                        densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-                        shizukuEngine.restoreDensity()
-                    }
-                } else {
-                    activeDpiPackage = null
-                    densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-                    shizukuEngine.restoreDensity()
-                }
-            }
         } else {
             sensorRotationTracker.stop()
-            if (activeDpiPackage != null || shizukuEngine.hasCustomDpiApplied()) {
-                densitySettlingUntilMs = SystemClock.elapsedRealtime() + 1800L
-            }
-            activeDpiPackage = null
             shizukuEngine.restoreAllDisplayOverrides()
         }
 
@@ -994,47 +746,39 @@ class ForceController(
         if (showPill) {
             floatingOverlay.showOrUpdate(
                 isPaused = false,
-                dpiScalePercent = profile.dpiScalePercent,
                 shizukuReady = shizukuReady
             )
         } else {
             floatingOverlay.hide()
         }
 
-        hasAnyRuntimeOverrideActive = overlayApplied || needsLandscapeLock || needsDpiChange || showPill
+        hasAnyRuntimeOverrideActive = overlayApplied || needsLandscapeLock || showPill
 
         _session.value = ActiveSessionState(
             activePackage = profile.packageName,
             activeAppName = appLabel,
             isPausedForCurrentApp = false,
             usingShizuku = useShizuku,
-            usingOverlay = overlayApplied,
-            appliedDpi = appliedDpi,
-            baseDpi = baseDpi,
-            currentDpiScalePercent = profile.dpiScalePercent
+            usingOverlay = overlayApplied
         )
     }
 
     fun restoreNormalStateSync() {
         pendingTransitionJob?.cancel()
-        pendingDpiApplyJob?.cancel()
         sensorRotationTracker.stop()
         overlayEngine.clear()
         floatingOverlay.hide()
         shizukuEngine.forceUnlockRotationBlocking()
         activeForcedPackage = null
-        activeDpiPackage = null
         manualRotationPackage = null
         isPreArmedOnHome = false
         hasAnyRuntimeOverrideActive = false
     }
 
     fun restoreNormalState(forceUnlock: Boolean = false) {
-        pendingDpiApplyJob?.cancel()
         sensorRotationTracker.stop()
-        if (!forceUnlock && !hasAnyRuntimeOverrideActive && !isPreArmedOnHome && !overlayEngine.isActive() && !shizukuEngine.hasCustomDpiApplied()) return
+        if (!forceUnlock && !hasAnyRuntimeOverrideActive && !isPreArmedOnHome && !overlayEngine.isActive()) return
         isPreArmedOnHome = false
-        activeDpiPackage = null
         scope.launch {
             overlayEngine.clear()
             floatingOverlay.hide()
@@ -1043,9 +787,7 @@ class ForceController(
             }
             shizukuEngine.restoreAllDisplayOverrides()
             hasAnyRuntimeOverrideActive = false
-            _session.value = ActiveSessionState(
-                baseDpi = shizukuEngine.getCachedBaseDpi()
-            )
+            _session.value = ActiveSessionState()
         }
     }
 

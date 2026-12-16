@@ -152,12 +152,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setDefaultDpiScalePercent(percent: Int) {
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(defaultDpiScalePercent = percent.coerceIn(65, 115)) }
-        }
-    }
-
     suspend fun emergencyResetDisplay(): Boolean {
         return forceController.emergencyResetDisplay()
     }

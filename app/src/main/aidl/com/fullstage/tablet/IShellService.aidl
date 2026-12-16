@@ -28,4 +28,15 @@ interface IShellService {
      * Inspects Xiaomi HyperOS `miui_embedding_window` binder methods via reflection.
      */
     String inspectMiuiEmbeddingService() = 4;
+
+    /**
+     * Ultra-fast (~1ms) direct IWindowManager binder call to lock display 0 to [rotation]
+     * and enable fixed-to-user-rotation, avoiding `sh -c "wm ..."` subprocess overhead.
+     */
+    String lockRotationFast(int rotation) = 5;
+
+    /**
+     * Ultra-fast (~1ms) direct IWindowManager binder call to unlock display 0 back to default.
+     */
+    String unlockRotationFast() = 6;
 }

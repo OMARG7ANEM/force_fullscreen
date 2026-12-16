@@ -139,6 +139,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setInstantLaunchEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(instantLaunchEnabled = enabled) }
+            forceController.onInstantLaunchSettingChanged(enabled)
+        }
+    }
+
     fun setDefaultOrientationMode(mode: OrientationMode) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(defaultOrientationMode = mode) }

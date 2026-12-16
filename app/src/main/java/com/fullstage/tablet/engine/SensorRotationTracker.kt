@@ -43,7 +43,7 @@ class SensorRotationTracker(
             if (detected != pendingRotation) {
                 pendingRotation = detected
                 mainHandler.removeCallbacks(commitRunnable)
-                mainHandler.postDelayed(commitRunnable, 220L)
+                mainHandler.postDelayed(commitRunnable, 130L)
             }
         }
     }

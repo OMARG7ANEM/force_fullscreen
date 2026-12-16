@@ -5,14 +5,30 @@ import android.os.IBinder
 import com.fullstage.tablet.IShellService
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.lang.reflect.Method
 import kotlin.system.exitProcess
 
 /**
  * Runs inside a Shizuku UserService process with shell (UID 2000) privileges.
- * Exposes both direct Android 14+ IPackageManager.setUserMinAspectRatio() calls
- * (zero overlay, 120Hz native) and safe batched `am compat` / `wm` shell commands.
+ * Exposes ultra-fast (~1ms) direct IWindowManager binder rotation methods plus
+ * safe shell execution for `cmd miui_embedding_window`, `am compat`, and `wm`.
  */
 class ShellService : IShellService.Stub() {
+
+    @Volatile
+    private var cachedWindowManager: Any? = null
+    @Volatile
+    private var cachedFreeze3: Method? = null
+    @Volatile
+    private var cachedFreeze2: Method? = null
+    @Volatile
+    private var cachedThaw2: Method? = null
+    @Volatile
+    private var cachedThaw1: Method? = null
+    @Volatile
+    private var cachedSetFixed: Method? = null
+    @Volatile
+    private var wmResolved = false
 
     override fun exec(command: String?): String {
         if (command.isNullOrBlank()) return "ERR:-1:Empty command"
@@ -38,6 +54,103 @@ class ShellService : IShellService.Stub() {
             }
         } catch (t: Throwable) {
             "ERR:-2:${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    override fun lockRotationFast(rotation: Int): String {
+        return try {
+            val wm = ensureWindowManager() ?: return "ERR:IWindowManager unavailable"
+            val freeze3 = cachedFreeze3
+            val freeze2 = cachedFreeze2
+            when {
+                freeze3 != null -> freeze3.invoke(wm, 0, rotation, "FullStage")
+                freeze2 != null -> freeze2.invoke(wm, 0, rotation)
+                else -> return "ERR:freezeDisplayRotation not found"
+            }
+            val setFixed = cachedSetFixed ?: return "ERR:setFixedToUserRotation not found"
+            // 2 = IWindowManager.FIXED_TO_USER_ROTATION_ENABLED
+            setFixed.invoke(wm, 0, 2)
+            "OK:locked($rotation)"
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            "ERR:${root.javaClass.simpleName}:${root.message}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    override fun unlockRotationFast(): String {
+        return try {
+            val wm = ensureWindowManager() ?: return "ERR:IWindowManager unavailable"
+            val setFixed = cachedSetFixed ?: return "ERR:setFixedToUserRotation not found"
+            // 0 = IWindowManager.FIXED_TO_USER_ROTATION_DEFAULT
+            setFixed.invoke(wm, 0, 0)
+            val thaw2 = cachedThaw2
+            val thaw1 = cachedThaw1
+            when {
+                thaw2 != null -> thaw2.invoke(wm, 0, "FullStage")
+                thaw1 != null -> thaw1.invoke(wm, 0)
+                else -> return "ERR:thawDisplayRotation not found"
+            }
+            "OK:unlocked"
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            "ERR:${root.javaClass.simpleName}:${root.message}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun ensureWindowManager(): Any? {
+        if (wmResolved && cachedWindowManager != null) return cachedWindowManager
+        synchronized(this) {
+            if (wmResolved && cachedWindowManager != null) return cachedWindowManager
+            val smClass = Class.forName("android.os.ServiceManager")
+            val getService = smClass.getMethod("getService", String::class.java)
+            val binder = getService.invoke(null, "window") as? IBinder ?: return null
+            val stubClass = Class.forName("android.view.IWindowManager\$Stub")
+            val wm = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                ?: return null
+
+            val cls = wm.javaClass
+            cachedFreeze3 = runCatching {
+                cls.getMethod(
+                    "freezeDisplayRotation",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    String::class.java
+                )
+            }.getOrNull()
+            cachedFreeze2 = runCatching {
+                cls.getMethod(
+                    "freezeDisplayRotation",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedThaw2 = runCatching {
+                cls.getMethod(
+                    "thawDisplayRotation",
+                    Int::class.javaPrimitiveType,
+                    String::class.java
+                )
+            }.getOrNull()
+            cachedThaw1 = runCatching {
+                cls.getMethod(
+                    "thawDisplayRotation",
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedSetFixed = runCatching {
+                cls.getMethod(
+                    "setFixedToUserRotation",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+
+            cachedWindowManager = wm
+            wmResolved = true
+            return wm
         }
     }
 

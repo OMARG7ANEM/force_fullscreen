@@ -365,6 +365,7 @@ fun FullStageScreen(
             profileCount = profiles.size,
             onDefaultOrientationChange = { viewModel.setDefaultOrientationMode(it) },
             onDefaultDpiChange = { viewModel.setDefaultDpiScalePercent(it) },
+            onToggleInstantLaunch = { viewModel.setInstantLaunchEnabled(it) },
             onTogglePersistentNotification = { viewModel.setPersistentNotificationEnabled(it) },
             onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
             onExportBackup = {
@@ -660,6 +661,7 @@ private fun FullStageSettingsDialog(
     profileCount: Int,
     onDefaultOrientationChange: (OrientationMode) -> Unit,
     onDefaultDpiChange: (Int) -> Unit,
+    onToggleInstantLaunch: (Boolean) -> Unit,
     onTogglePersistentNotification: (Boolean) -> Unit,
     onToggleDeveloperTools: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
@@ -737,6 +739,29 @@ private fun FullStageSettingsDialog(
                 }
 
                 HorizontalDivider()
+
+                // Instant Zero-Flash Launch (Pre-Arm on Home Screen)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Instant Zero-Flash Launch",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Pre-arms live orientation on the Home Screen so apps open instantly in landscape or portrait without a 1s flip.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.instantLaunchEnabled,
+                        onCheckedChange = onToggleInstantLaunch
+                    )
+                }
 
                 // Persistent Background Notification (OFF by default — App Monitor + Shizuku whitelist keep it alive cleanly)
                 Row(

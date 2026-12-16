@@ -103,6 +103,7 @@ data class GlobalSettings(
     val defaultDpiScalePercent: Int = 100,
     val restoreDelayMs: Long = 250L,
     val floatingBubbleEnabled: Boolean = true,
+    val instantLaunchEnabled: Boolean = true,
     val persistentNotificationEnabled: Boolean = false,
     val developerToolsEnabled: Boolean = false
 )

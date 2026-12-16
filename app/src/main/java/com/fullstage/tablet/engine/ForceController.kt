@@ -1,10 +1,15 @@
 package com.fullstage.tablet.engine
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import com.fullstage.tablet.data.ActiveSessionState
 import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.ForceMode
@@ -25,15 +30,19 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Full-functionality zero-lag orchestrator for Xiaomi HyperOS / Android 13–17 tablets:
- * 1. Persistent native rule (applied in background BEFORE launch — NEVER while an app is launching
- *    in the foreground so HyperOS/Android never force-closes an app on first launch):
+ * Zero-delay, zero-lag orchestrator for Xiaomi HyperOS / Android 13–17 tablets:
+ * 1. Persistent native rules (applied in background BEFORE launch):
  *    `cmd miui_embedding_window enable <pkg>` + `set-fixedOri <pkg> disable::true`
  *    + Android 16/17 `UNIVERSAL_RESIZABLE_BY_DEFAULT`
- * 2. Scoped foreground rotation control (zero overlays -> full 120Hz/144Hz smoothness):
- *    `wm user-rotation -d 0 lock <rot>` + `wm fixed-to-user-rotation -d 0 enabled` + `SensorRotationTracker`
- * 3. Universal `Rotate Now` support: works on ANY app (forced or non-forced) and auto-unlocks on exit.
- * 4. Guaranteed automatic unlock on exit (Home, Recents, other apps, FullStage, Screen Off, Pause).
+ * 2. Instant Zero-Flash Launch (Pre-Arm on Home Screen):
+ *    While on the tablet's Home Screen (screen ON, >=1 forced app enabled), keeps live rotation
+ *    pre-armed via ~1ms direct IWindowManager binder calls + 4-way sensor tracking, so tapping
+ *    a portrait-locked app like Fiverr opens on Frame #1 ALREADY horizontal (if horizontal) or
+ *    vertical (if vertical) with ZERO delay or vertical flash!
+ *    Opening any non-forced app (Chrome, YouTube, Games, FullStage) or turning off the screen
+ *    immediately unlocks in ~1ms.
+ * 3. Live DisplayListener keeps `lastNonForcedRotation` fresh at 0% CPU.
+ * 4. Universal `Rotate Now` support on any app (forced or non-forced), auto-unlocking on exit.
  */
 class ForceController(
     private val context: Context,
@@ -51,11 +60,15 @@ class ForceController(
     private val _session = MutableStateFlow(ActiveSessionState())
     val session: StateFlow<ActiveSessionState> = _session.asStateFlow()
 
+    private val homeLauncherPackages: Set<String> by lazy { resolveHomeLauncherPackages() }
+
     private var pendingTransitionJob: Job? = null
     @Volatile
     private var activeForcedPackage: String? = null
     @Volatile
     private var manualRotationPackage: String? = null
+    @Volatile
+    private var isPreArmedOnHome: Boolean = false
     @Volatile
     private var lastNonForcedRotation: Int? = null
     private var hasAnyRuntimeOverrideActive: Boolean = false
@@ -75,15 +88,36 @@ class ForceController(
 
     private val sensorRotationTracker = SensorRotationTracker(context) { targetRot ->
         scope.launch {
-            if (hasAnyRuntimeOverrideActive && shizukuEngine.isReady()) {
+            if ((hasAnyRuntimeOverrideActive || isPreArmedOnHome) && shizukuEngine.isReady()) {
                 shizukuEngine.enableFixedLandscapeRotation(targetRot)
+                if (isPreArmedOnHome) {
+                    lastNonForcedRotation = targetRot
+                }
+            }
+        }
+    }
+
+    // Zero-CPU DisplayListener: always keeps `lastNonForcedRotation` live whenever display 0 rotates
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            if (activeForcedPackage == null) {
+                lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
             }
         }
     }
 
     init {
+        lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
+        runCatching {
+            val dm = context.getSystemService(DisplayManager::class.java)
+            dm?.registerDisplayListener(displayListener, mainHandler)
+        }
+
         shizukuEngine.isSessionActiveProvider = {
-            activeForcedPackage != null || manualRotationPackage != null
+            activeForcedPackage != null || manualRotationPackage != null || isPreArmedOnHome
         }
 
         // Wait until BOTH Shizuku is READY AND DataStore has finished loading profiles,
@@ -102,7 +136,6 @@ class ForceController(
                 }
                 for (profile in enabledProfiles) {
                     if (profile.packageName in appliedHyperOsThisBoot) continue
-                    // Never apply `miui_embedding_window` / `am compat` while that app is actively open
                     if (profile.packageName == currentTop) {
                         if (shizukuEngine.isHyperOsEmbeddingEnabled(profile.packageName)) {
                             appliedHyperOsThisBoot.add(profile.packageName)
@@ -123,6 +156,74 @@ class ForceController(
         }
     }
 
+    private fun resolveHomeLauncherPackages(): Set<String> {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            @Suppress("DEPRECATION")
+            val resolved = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            val pkgs = resolved.mapNotNull { it.activityInfo?.packageName }.toMutableSet()
+            pkgs.add("com.miui.home")
+            pkgs
+        }.getOrDefault(setOf("com.miui.home"))
+    }
+
+    private fun shouldPreArmOnHome(): Boolean {
+        val s = repository.settings.value
+        if (!s.masterEnabled || !s.instantLaunchEnabled) return false
+        if (!shizukuEngine.isReady()) return false
+        return repository.profiles.value.values.any {
+            it.enabled && it.forceMode != ForceMode.OVERLAY_ONLY && it.lockLandscapeWhileOpen
+        }
+    }
+
+    /**
+     * Pre-arms rotation on the Home Screen in the tablet's EXACT current live orientation
+     * (horizontal if horizontal, vertical if vertical) with 4-way sensor tracking, so tapping
+     * any forced portrait-only app starts on Frame #1 in the right orientation with 0ms flash!
+     */
+    private suspend fun enterHomePreArm() {
+        overlayEngine.clear()
+        floatingOverlay.hide()
+        shizukuEngine.restoreDensity()
+
+        val curRot = shizukuEngine.getCurrentDisplayRotation()
+        lastNonForcedRotation = curRot
+
+        val wasAlreadyLocked = shizukuEngine.getCurrentLockedRotation() != null
+        val userAutoRotateOn = if (wasAlreadyLocked) {
+            true
+        } else {
+            runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    1
+                ) == 1
+            }.getOrDefault(true)
+        }
+
+        val locked = shizukuEngine.enableFixedLandscapeRotation(curRot)
+        isPreArmedOnHome = locked != null
+        hasAnyRuntimeOverrideActive = isPreArmedOnHome
+
+        if (isPreArmedOnHome && userAutoRotateOn) {
+            val (land1, land2) = shizukuEngine.getLandscapeRotations()
+            val (port1, port2) = shizukuEngine.getPortraitRotations()
+            sensorRotationTracker.start(setOf(land1, land2, port1, port2), locked ?: curRot)
+        } else {
+            sensorRotationTracker.stop()
+        }
+
+        _session.value = ActiveSessionState(baseDpi = shizukuEngine.getCachedBaseDpi())
+    }
+
+    fun onInstantLaunchSettingChanged(enabled: Boolean) {
+        if (!enabled && isPreArmedOnHome) {
+            isPreArmedOnHome = false
+            restoreNormalState(forceUnlock = true)
+        }
+    }
+
     fun onReturnedToFullStage() {
         if (SystemClock.elapsedRealtime() < launchGraceUntilMs) {
             Log.d(TAG, "Ignoring FullStage window event during launch grace window")
@@ -130,6 +231,7 @@ class ForceController(
         }
         activeForcedPackage = null
         manualRotationPackage = null
+        isPreArmedOnHome = false
         pendingLaunchPackage = null
         lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
         restoreNormalState(forceUnlock = true)
@@ -140,6 +242,7 @@ class ForceController(
         pendingLaunchPackage = null
         activeForcedPackage = null
         manualRotationPackage = null
+        isPreArmedOnHome = false
         restoreNormalState(forceUnlock = true)
     }
 
@@ -163,38 +266,61 @@ class ForceController(
             return
         }
 
+        // Already pre-armed on Home Screen and another Home Screen event fired -> stay pre-armed!
+        if (isPreArmedOnHome && packageName in homeLauncherPackages) {
+            return
+        }
+
         pendingTransitionJob?.cancel()
         pendingTransitionJob = scope.launch {
             val settings = repository.settings.value
             val profile = repository.getProfile(packageName)
 
+            // 1. Entering a forced app!
             if (settings.masterEnabled && profile != null && profile.enabled) {
+                val cameFromPreArm = isPreArmedOnHome
+                isPreArmedOnHome = false
                 manualRotationPackage = null
                 activeForcedPackage = packageName
-                applyRuntimeSession(profile)
+                applyRuntimeSession(profile, keepCurrentLockedOrientation = cameFromPreArm)
                 return@launch
             }
 
-            // Incoming event is NOT a forced app.
+            // 2. User just left Pre-Armed Home Screen into a NORMAL non-forced app (Chrome, YouTube, etc.)
+            //    -> Immediately unlock in ~1ms with ZERO delay so normal apps behave 100% natively!
+            if (isPreArmedOnHome && packageName !in homeLauncherPackages) {
+                isPreArmedOnHome = false
+                activeForcedPackage = null
+                manualRotationPackage = null
+                restoreNormalState(forceUnlock = true)
+                return@launch
+            }
+
+            // 3. Entering Home Screen while idle (from a normal app or unlock) -> Pre-Arm for 0ms next launch!
             val trackedPkg = activeForcedPackage ?: manualRotationPackage
             if (trackedPkg == null && !hasAnyRuntimeOverrideActive) {
                 lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
+                if (packageName in homeLauncherPackages && shouldPreArmOnHome()) {
+                    enterHomePreArm()
+                }
                 return@launch
             }
 
-            // Debounce briefly, then verify against WindowManager/ActivityManager's REAL foreground app
-            // so transient Xiaomi overlays/popups/webviews never falsely unlock rotation.
-            delay(settings.restoreDelayMs.coerceIn(180L, 350L))
+            // 4. A forced (or manually-rotated) app IS active: debounce briefly, then verify against
+            //    WindowManager/ActivityManager's REAL foreground app so transient Xiaomi overlays/popups
+            //    never falsely unlock rotation.
+            delay(settings.restoreDelayMs.coerceIn(160L, 300L))
             val realTopPkg = shizukuEngine.getTopResumedPackage()
             if (trackedPkg != null && realTopPkg == trackedPkg) {
                 Log.d(TAG, "Ignored transient window event from $packageName; $trackedPkg is still focused")
                 return@launch
             }
 
-            // If user switched directly to another forced app, activate that one smoothly
+            // Switched directly to ANOTHER forced app
             if (realTopPkg != null && settings.masterEnabled) {
                 val realProfile = repository.getProfile(realTopPkg)
                 if (realProfile != null && realProfile.enabled) {
+                    isPreArmedOnHome = false
                     manualRotationPackage = null
                     activeForcedPackage = realTopPkg
                     applyRuntimeSession(realProfile)
@@ -202,20 +328,24 @@ class ForceController(
                 }
             }
 
-            // User genuinely exited -> restore normal tablet rotation cleanly!
+            // User genuinely exited the forced app!
             activeForcedPackage = null
             manualRotationPackage = null
-            restoreNormalState(forceUnlock = true)
-            delay(150L)
-            lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
+
+            // If user exited to Home Screen and Instant Launch is enabled -> smoothly enter Home Pre-Arm
+            // (all 4 physical rotations free, zero lock feel, and next forced app opens at 0ms!).
+            val landedOnHome = (realTopPkg ?: packageName) in homeLauncherPackages
+            if (landedOnHome && shouldPreArmOnHome()) {
+                enterHomePreArm()
+            } else {
+                isPreArmedOnHome = false
+                restoreNormalState(forceUnlock = true)
+                delay(120L)
+                lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
+            }
         }
     }
 
-    /**
-     * Persists or reverts native HyperOS / Android 17 fullscreen rules ONCE when a profile
-     * is toggled or edited inside FullStage (while the target app is in the background),
-     * then cleanly stops the background process so its very next launch opens smoothly without closing.
-     */
     fun onProfileSaved(profile: AppProfile) {
         scope.launch {
             if (shizukuEngine.isReady()) {
@@ -252,16 +382,13 @@ class ForceController(
         }
     }
 
-    /**
-     * Applies persistent HyperOS rules + foreground rotation lock, cleanly stops any old instance,
-     * and launches the app directly into full-screen landscape.
-     */
     fun prepareAndRelaunch(profile: AppProfile, onStandardLaunch: () -> Unit) {
         lastNonForcedRotation = shizukuEngine.getCurrentDisplayRotation()
         pendingLaunchPackage = profile.packageName
         launchGraceUntilMs = SystemClock.elapsedRealtime() + 3000L
         activeForcedPackage = profile.packageName
         manualRotationPackage = null
+        isPreArmedOnHome = false
 
         scope.launch {
             val shizukuReady = shizukuEngine.isReady()
@@ -284,7 +411,7 @@ class ForceController(
                 hasAnyRuntimeOverrideActive = true
 
                 if (profile.lockLandscapeWhileOpen && profile.strategy != FullscreenStrategy.FREEFORM_FULLSCREEN) {
-                    applyShizukuRotationForProfile(profile)
+                    applyShizukuRotationForProfile(profile, keepCurrentLockedOrientation = false)
                 }
 
                 var appliedDpi: Int? = null
@@ -305,7 +432,6 @@ class ForceController(
                     floatingOverlay.hide()
                 }
 
-                // Populate active session state so Floating Pill A-/A+ and Pause work immediately
                 _session.value = ActiveSessionState(
                     activePackage = profile.packageName,
                     activeAppName = appLabel,
@@ -329,7 +455,7 @@ class ForceController(
 
                     else -> {
                         shizukuEngine.forceStopApp(profile.packageName)
-                        delay(160L)
+                        delay(140L)
                         onStandardLaunch()
                     }
                 }
@@ -399,7 +525,6 @@ class ForceController(
                 }
                 for (profile in enabledProfiles) {
                     val useHyperOs = profile.strategy != FullscreenStrategy.NATIVE_COMPAT
-                    // Avoid force-killing an app currently on screen if enabling
                     if (enabled && profile.packageName == currentTop &&
                         profile.packageName in appliedHyperOsThisBoot
                     ) {
@@ -423,6 +548,7 @@ class ForceController(
                 FullStageKeepAliveService.stop(context)
                 activeForcedPackage = null
                 manualRotationPackage = null
+                isPreArmedOnHome = false
                 appliedHyperOsThisBoot.clear()
                 restoreNormalState(forceUnlock = true)
             } else {
@@ -452,18 +578,14 @@ class ForceController(
         setMasterEnabled(!repository.settings.value.masterEnabled, onComplete)
     }
 
-    /**
-     * Universal 1-tap rotation flip (works in BOTH forced apps AND any regular app on the tablet!).
-     * Auto-unlocks cleanly when you leave that app.
-     */
     fun rotateActiveAppManually(onComplete: (() -> Unit)? = null) {
         scope.launch {
             if (!shizukuEngine.isReady()) {
                 if (onComplete != null) mainHandler.post(onComplete)
                 return@launch
             }
-            // Pause sensor auto-flip for this manual choice so it doesn't fight the user's tap
             sensorRotationTracker.stop()
+            isPreArmedOnHome = false
             val topPkg = activeForcedPackage ?: shizukuEngine.getTopResumedPackage()
             val newRot = shizukuEngine.toggleLandscapePortrait()
             if (newRot != null) {
@@ -478,11 +600,18 @@ class ForceController(
         }
     }
 
-    private suspend fun applyShizukuRotationForProfile(profile: AppProfile) {
+    private suspend fun applyShizukuRotationForProfile(
+        profile: AppProfile,
+        keepCurrentLockedOrientation: Boolean
+    ) {
         val (landPrimary, landReverse) = shizukuEngine.getLandscapeRotations()
         val (portPrimary, portReverse) = shizukuEngine.getPortraitRotations()
 
-        val preferredRot = lastNonForcedRotation ?: shizukuEngine.getCurrentDisplayRotation()
+        val preferredRot = if (keepCurrentLockedOrientation) {
+            shizukuEngine.getCurrentLockedRotation() ?: lastNonForcedRotation ?: shizukuEngine.getCurrentDisplayRotation()
+        } else {
+            lastNonForcedRotation ?: shizukuEngine.getCurrentDisplayRotation()
+        }
 
         val initialRot = when (profile.orientationMode) {
             OrientationMode.LANDSCAPE -> landPrimary
@@ -502,7 +631,11 @@ class ForceController(
             OrientationMode.LANDSCAPE -> setOf(landPrimary)
             OrientationMode.REVERSE_LANDSCAPE -> setOf(landReverse)
         }
-        val trackerSeed = if (profile.orientationMode == OrientationMode.FULL_SENSOR) null else (locked ?: initialRot)
+        val trackerSeed = if (profile.orientationMode == OrientationMode.FULL_SENSOR && !keepCurrentLockedOrientation) {
+            null
+        } else {
+            locked ?: initialRot
+        }
         sensorRotationTracker.start(allowedSet, trackerSeed)
     }
 
@@ -552,13 +685,10 @@ class ForceController(
         }
     }
 
-    /**
-     * Runs when switching into a forced app from anywhere (Home Screen, Recents, etc.).
-     * IMPORTANT: Never runs `cmd miui_embedding_window enable` or `am compat` here while
-     * the app is actively launching (those are applied in background on save/boot) —
-     * this prevents HyperOS/Android from closing apps like Snaptube on their first launch!
-     */
-    private suspend fun applyRuntimeSession(profile: AppProfile) {
+    private suspend fun applyRuntimeSession(
+        profile: AppProfile,
+        keepCurrentLockedOrientation: Boolean = false
+    ) {
         val isPaused = pausedPackages.contains(profile.packageName)
         val settings = repository.settings.value
         val shizukuReady = shizukuEngine.isReady()
@@ -600,7 +730,6 @@ class ForceController(
         val needsDpiChange = useShizuku && profile.dpiScalePercent != 100
         val showPill = profile.showFloatingToggle && settings.floatingBubbleEnabled
 
-        // Set runtime active flag BEFORE starting SensorRotationTracker so sensor callbacks never get skipped
         hasAnyRuntimeOverrideActive = needsOverlay || needsLandscapeLock || needsDpiChange || showPill
 
         var appliedDpi: Int? = null
@@ -608,7 +737,7 @@ class ForceController(
 
         if (useShizuku) {
             if (needsLandscapeLock) {
-                applyShizukuRotationForProfile(profile)
+                applyShizukuRotationForProfile(profile, keepCurrentLockedOrientation)
             } else {
                 sensorRotationTracker.stop()
                 shizukuEngine.forceUnlockRotation()
@@ -664,12 +793,14 @@ class ForceController(
         shizukuEngine.forceUnlockRotationBlocking()
         activeForcedPackage = null
         manualRotationPackage = null
+        isPreArmedOnHome = false
         hasAnyRuntimeOverrideActive = false
     }
 
     fun restoreNormalState(forceUnlock: Boolean = false) {
         sensorRotationTracker.stop()
-        if (!forceUnlock && !hasAnyRuntimeOverrideActive && !overlayEngine.isActive()) return
+        if (!forceUnlock && !hasAnyRuntimeOverrideActive && !isPreArmedOnHome && !overlayEngine.isActive()) return
+        isPreArmedOnHome = false
         scope.launch {
             overlayEngine.clear()
             floatingOverlay.hide()

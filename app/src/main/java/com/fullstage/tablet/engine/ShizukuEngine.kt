@@ -288,22 +288,39 @@ class ShizukuEngine(private val context: Context) {
         if (!isReady()) return null
         return mutex.withLock {
             if (originalAccelerometerRotation == null) {
-                val cur = exec("settings get system accelerometer_rotation").getOrNull()?.trim()
+                val cur = runCatching {
+                    android.provider.Settings.System.getInt(
+                        context.contentResolver,
+                        android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                        1
+                    ).toString()
+                }.getOrDefault("1")
                 originalAccelerometerRotation = if (cur == "0" || cur == "1") cur else "1"
             }
             val rot = targetRotation ?: detectLandscapeRotationValue()
             if (hasLockedFixedRotation && currentLockedRotation == rot) {
                 return@withLock rot
             }
-            val cmd = "wm user-rotation -d 0 lock $rot; wm fixed-to-user-rotation -d 0 enabled"
-            val res = exec("$cmd 2>&1")
+
+            // Fast path (~1ms): direct IWindowManager binder call inside ShellService
+            val fastRes = withContext(Dispatchers.IO) {
+                runCatching { shellService?.lockRotationFast(rot) }.getOrNull()
+            }
+            val succeeded = if (fastRes != null && fastRes.startsWith("OK:")) {
+                true
+            } else {
+                // Safe fallback: shell `wm` commands
+                val cmd = "wm user-rotation -d 0 lock $rot; wm fixed-to-user-rotation -d 0 enabled"
+                exec("$cmd 2>&1").isSuccess
+            }
+
             hasLockedFixedRotation = true
             currentLockedRotation = rot
             lastExecutionLog = buildString {
                 appendLine(lastExecutionLog)
-                appendLine("[Lock Rotation rot=$rot] ${res.getOrElse { it.message ?: "err" }.ifBlank { "OK" }}")
+                appendLine("[Lock Rotation rot=$rot] ${fastRes ?: "shell-fallback"}")
             }.trim()
-            if (res.isSuccess) rot else null
+            if (succeeded) rot else null
         }
     }
 
@@ -388,17 +405,22 @@ class ShizukuEngine(private val context: Context) {
         hasLockedFixedRotation = false
         currentLockedRotation = null
         if (svc == null) return
-        runCatching {
-            svc.exec(
-                "wm fixed-to-user-rotation -d 0 default; " +
-                    "wm user-rotation -d 0 free; " +
-                    "settings put system accelerometer_rotation $restoreAccel"
-            )
+        val fast = runCatching { svc.unlockRotationFast() }.getOrNull()
+        if (fast == null || !fast.startsWith("OK:")) {
+            runCatching {
+                svc.exec(
+                    "wm fixed-to-user-rotation -d 0 default; " +
+                        "wm user-rotation -d 0 free; " +
+                        "settings put system accelerometer_rotation $restoreAccel"
+                )
+            }
+        } else if (restoreAccel == "0") {
+            runCatching { svc.exec("settings put system accelerometer_rotation 0") }
         }
     }
 
     /**
-     * Immediately unlocks display rotation (safe to call even if in-memory flag was reset).
+     * Immediately unlocks display rotation (~1ms via direct IWindowManager binder, with shell fallback).
      */
     suspend fun forceUnlockRotation() {
         if (!isReady()) {
@@ -408,11 +430,18 @@ class ShizukuEngine(private val context: Context) {
         }
         mutex.withLock {
             val restoreAccel = originalAccelerometerRotation ?: "1"
-            exec(
-                "wm fixed-to-user-rotation -d 0 default; " +
-                    "wm user-rotation -d 0 free; " +
-                    "settings put system accelerometer_rotation $restoreAccel"
-            )
+            val fast = withContext(Dispatchers.IO) {
+                runCatching { shellService?.unlockRotationFast() }.getOrNull()
+            }
+            if (fast == null || !fast.startsWith("OK:")) {
+                exec(
+                    "wm fixed-to-user-rotation -d 0 default; " +
+                        "wm user-rotation -d 0 free; " +
+                        "settings put system accelerometer_rotation $restoreAccel"
+                )
+            } else if (restoreAccel == "0") {
+                exec("settings put system accelerometer_rotation 0")
+            }
             hasLockedFixedRotation = false
             currentLockedRotation = null
         }
@@ -509,12 +538,20 @@ class ShizukuEngine(private val context: Context) {
             return
         }
         mutex.withLock {
-            val cmds = mutableListOf<String>()
             if (hasLockedFixedRotation) {
                 val restoreAccel = originalAccelerometerRotation ?: "1"
-                cmds.add("wm fixed-to-user-rotation -d 0 default")
-                cmds.add("wm user-rotation -d 0 free")
-                cmds.add("settings put system accelerometer_rotation $restoreAccel")
+                val fast = withContext(Dispatchers.IO) {
+                    runCatching { shellService?.unlockRotationFast() }.getOrNull()
+                }
+                if (fast == null || !fast.startsWith("OK:")) {
+                    exec(
+                        "wm fixed-to-user-rotation -d 0 default; " +
+                            "wm user-rotation -d 0 free; " +
+                            "settings put system accelerometer_rotation $restoreAccel"
+                    )
+                } else if (restoreAccel == "0") {
+                    exec("settings put system accelerometer_rotation 0")
+                }
                 hasLockedFixedRotation = false
                 currentLockedRotation = null
             }
@@ -524,12 +561,9 @@ class ShizukuEngine(private val context: Context) {
                 } else {
                     "wm density reset"
                 }
-                cmds.add(dpiCmd)
+                exec(dpiCmd)
                 hasAppliedDpiOverride = false
                 lastAppliedDpi = null
-            }
-            if (cmds.isNotEmpty()) {
-                exec(cmds.joinToString("; "))
             }
         }
     }

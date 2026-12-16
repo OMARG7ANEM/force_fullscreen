@@ -28,6 +28,14 @@ class ShellService : IShellService.Stub() {
     @Volatile
     private var cachedSetFixed: Method? = null
     @Volatile
+    private var cachedSetDensity3: Method? = null
+    @Volatile
+    private var cachedSetDensity2: Method? = null
+    @Volatile
+    private var cachedClearDensity2: Method? = null
+    @Volatile
+    private var cachedClearDensity1: Method? = null
+    @Volatile
     private var wmResolved = false
 
     override fun exec(command: String?): String {
@@ -100,6 +108,53 @@ class ShellService : IShellService.Stub() {
     }
 
     @SuppressLint("PrivateApi")
+    override fun setDensityFast(density: Int): String {
+        return try {
+            val wm = ensureWindowManager() ?: return "ERR:IWindowManager unavailable"
+            val set3 = cachedSetDensity3
+            val set2 = cachedSetDensity2
+            when {
+                set3 != null -> {
+                    // UserHandle.USER_CURRENT = -2 (same value used by `wm density`)
+                    val firstTry = runCatching { set3.invoke(wm, 0, density, -2) }
+                    if (firstTry.isFailure) {
+                        set3.invoke(wm, 0, density, getCurrentUserId())
+                    }
+                }
+                set2 != null -> set2.invoke(wm, 0, density)
+                else -> return "ERR:setForcedDisplayDensity not found"
+            }
+            "OK:density($density)"
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            "ERR:${root.javaClass.simpleName}:${root.message}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    override fun clearDensityFast(): String {
+        return try {
+            val wm = ensureWindowManager() ?: return "ERR:IWindowManager unavailable"
+            val clear2 = cachedClearDensity2
+            val clear1 = cachedClearDensity1
+            when {
+                clear2 != null -> {
+                    val firstTry = runCatching { clear2.invoke(wm, 0, -2) }
+                    if (firstTry.isFailure) {
+                        clear2.invoke(wm, 0, getCurrentUserId())
+                    }
+                }
+                clear1 != null -> clear1.invoke(wm, 0)
+                else -> return "ERR:clearForcedDisplayDensity not found"
+            }
+            "OK:density(reset)"
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            "ERR:${root.javaClass.simpleName}:${root.message}"
+        }
+    }
+
+    @SuppressLint("PrivateApi")
     private fun ensureWindowManager(): Any? {
         if (wmResolved && cachedWindowManager != null) return cachedWindowManager
         synchronized(this) {
@@ -144,6 +199,34 @@ class ShellService : IShellService.Stub() {
                 cls.getMethod(
                     "setFixedToUserRotation",
                     Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedSetDensity3 = runCatching {
+                cls.getMethod(
+                    "setForcedDisplayDensityForUser",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedSetDensity2 = runCatching {
+                cls.getMethod(
+                    "setForcedDisplayDensity",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedClearDensity2 = runCatching {
+                cls.getMethod(
+                    "clearForcedDisplayDensityForUser",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            cachedClearDensity1 = runCatching {
+                cls.getMethod(
+                    "clearForcedDisplayDensity",
                     Int::class.javaPrimitiveType
                 )
             }.getOrNull()

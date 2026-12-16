@@ -39,4 +39,14 @@ interface IShellService {
      * Ultra-fast (~1ms) direct IWindowManager binder call to unlock display 0 back to default.
      */
     String unlockRotationFast() = 6;
+
+    /**
+     * Ultra-fast (~1ms) direct IWindowManager binder call to set forced display 0 density.
+     */
+    String setDensityFast(int density) = 7;
+
+    /**
+     * Ultra-fast (~1ms) direct IWindowManager binder call to clear forced display 0 density.
+     */
+    String clearDensityFast() = 8;
 }

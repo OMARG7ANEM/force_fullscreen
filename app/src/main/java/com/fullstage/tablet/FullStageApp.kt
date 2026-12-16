@@ -57,7 +57,7 @@ class FullStageApp : Application() {
 
     override fun onTerminate() {
         runCatching { unregisterReceiver(screenOffReceiver) }
-        forceController.restoreNormalState(forceUnlock = true)
+        forceController.restoreNormalStateSync()
         shizukuEngine.release()
         super.onTerminate()
     }

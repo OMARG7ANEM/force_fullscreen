@@ -197,8 +197,12 @@ fun ProfileEditorSheet(
             // Per-App DPI / UI Scale Slider
             SectionHeader(
                 "UI Scale (DPI): ${draft.dpiScalePercent}%" +
-                    if (draft.dpiScalePercent == 100) " (Off • Smoothest)" else "",
-                "Keep at 100% for zero lag. Lower to 80%–90% only if an app's buttons clip vertically in landscape."
+                    if (draft.dpiScalePercent == 100) " (Native • Smoothest)" else "",
+                if (draft.dpiScalePercent == 100) {
+                    "Native 100% keeps 0ms switches and zero redraws. Lower to 80%–90% if an app's icons or buttons look oversized."
+                } else {
+                    "Rescales UI smoothly after launch and safely restores native DPI after your Home gesture finishes."
+                }
             )
             Slider(
                 value = draft.dpiScalePercent.toFloat(),

@@ -39,6 +39,32 @@ class ShizukuEngine(private val context: Context) {
         private const val TAG = "FullStage.Shizuku"
         const val REQUEST_CODE_PERMISSION = 4201
         private val SAFE_PKG_REGEX = Regex("^[a-zA-Z0-9._]+$")
+        private const val RUNTIME_PREFS_NAME = "fullstage_runtime_state"
+        private const val KEY_DPI_OVERRIDE_ACTIVE = "dpi_override_active"
+        private const val KEY_ORIGINAL_OVERRIDE_DPI = "original_override_dpi"
+
+        private val TRANSIENT_OVERLAY_PACKAGES = setOf(
+            "com.android.systemui",
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.miui.securitycenter",
+            "com.miui.contentcatcher",
+            "com.miui.freeform",
+            "com.miui.notification",
+            "com.miui.screenshot",
+            "com.miui.voiceassist",
+            "com.miui.touchassistant",
+            "com.miui.dock",
+            "com.miui.aod",
+            "com.xiaomi.joyose",
+            "com.xiaomi.mirror",
+            "com.xiaomi.aiasst.vision",
+            "android"
+        )
+    }
+
+    private val runtimePrefs by lazy {
+        context.applicationContext.getSharedPreferences(RUNTIME_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     private val _status = MutableStateFlow(ShizukuStatus.NOT_INSTALLED_OR_STOPPED)
@@ -82,10 +108,14 @@ class ShizukuEngine(private val context: Context) {
                 _status.value = ShizukuStatus.READY
                 Log.i(TAG, "Shizuku ShellService connected")
                 // Background setup: whitelist FullStage from Doze/HyperOS background killing,
-                // and clear any leftover rotation lock ONLY once on initial startup when idle.
+                // and clear any leftover rotation lock or crashed FullStage DPI override
+                // ONLY once on initial startup when idle.
                 val svc = shellService
                 val pkg = context.packageName
                 val shouldUnlockLeftover = !hasRunStartupCleanup && !isSessionActiveProvider()
+                val hadLeftoverDpi = shouldUnlockLeftover &&
+                    runtimePrefs.getBoolean(KEY_DPI_OVERRIDE_ACTIVE, false)
+                val savedOrigDpi = runtimePrefs.getInt(KEY_ORIGINAL_OVERRIDE_DPI, -1)
                 hasRunStartupCleanup = true
                 Thread {
                     runCatching {
@@ -95,8 +125,27 @@ class ShizukuEngine(private val context: Context) {
                         } else {
                             ""
                         }
+                        val dpiResetPart = if (hadLeftoverDpi) {
+                            if (savedOrigDpi > 0) {
+                                "wm density $savedOrigDpi 2>/dev/null; "
+                            } else {
+                                "wm density reset 2>/dev/null; "
+                            }
+                        } else {
+                            ""
+                        }
+                        if (hadLeftoverDpi) {
+                            runtimePrefs.edit()
+                                .putBoolean(KEY_DPI_OVERRIDE_ACTIVE, false)
+                                .apply()
+                            basePhysicalDpi = null
+                            originalOverrideDpi = null
+                            hasAppliedDpiOverride = false
+                            lastAppliedDpi = null
+                        }
                         svc?.exec(
                             unlockPart +
+                                dpiResetPart +
                                 "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
                                 "am set-standby-bucket $pkg active 2>/dev/null; " +
                                 "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
@@ -373,13 +422,25 @@ class ShizukuEngine(private val context: Context) {
         // Fast path (~3ms): inspect WindowManager's mCurrentFocus (1 line instead of full activity dump)
         val focusOut = exec("dumpsys window displays | grep -m 1 'mCurrentFocus='").getOrNull().orEmpty()
         val pkgRegex = Regex("u\\d+\\s+([a-zA-Z0-9._]+)/")
-        pkgRegex.find(focusOut)?.groupValues?.getOrNull(1)?.let { return@withContext it }
+        val focusPkg = pkgRegex.find(focusOut)?.groupValues?.getOrNull(1)
+        if (focusPkg != null && focusPkg !in TRANSIENT_OVERLAY_PACKAGES) {
+            return@withContext focusPkg
+        }
 
-        // Fallback: ActivityManager topResumedActivity
+        // Fallback: ActivityManager topResumedActivity (ignores SystemUI/Quick Ball/floating overlays)
         val actOut = exec(
             "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 4"
         ).getOrNull().orEmpty()
         pkgRegex.find(actOut)?.groupValues?.getOrNull(1)
+    }
+
+    /**
+     * Brings the tablet's Home Launcher back to front (used only as a safety guard if HyperOS's
+     * launcher recreation after `wm density reset` momentarily exposes an exited app).
+     */
+    suspend fun goHome(): Boolean = withContext(Dispatchers.IO) {
+        if (!isReady()) return@withContext false
+        exec("am start -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null").isSuccess
     }
 
     private fun isNaturalOrientationPortrait(): Boolean {
@@ -396,15 +457,20 @@ class ShizukuEngine(private val context: Context) {
     }
 
     /**
-     * Synchronous rotation unlock for process teardown / service destroy hooks
-     * so rotation is NEVER left locked if the OS stops the service.
+     * Synchronous rotation + DPI restoration for process teardown / service destroy hooks
+     * so neither rotation nor custom DPI is EVER left stuck if the OS stops the service.
      */
     fun forceUnlockRotationBlocking() {
         val svc = shellService
         val restoreAccel = originalAccelerometerRotation ?: "1"
+        val hadDpi = hasAppliedDpiOverride || runtimePrefs.getBoolean(KEY_DPI_OVERRIDE_ACTIVE, false)
+        val restoreOrigDpi = originalOverrideDpi ?: runtimePrefs.getInt(KEY_ORIGINAL_OVERRIDE_DPI, -1).takeIf { it > 0 }
         hasLockedFixedRotation = false
         currentLockedRotation = null
+        hasAppliedDpiOverride = false
+        lastAppliedDpi = null
         if (svc == null) return
+
         val fast = runCatching { svc.unlockRotationFast() }.getOrNull()
         if (fast == null || !fast.startsWith("OK:")) {
             runCatching {
@@ -416,6 +482,58 @@ class ShizukuEngine(private val context: Context) {
             }
         } else if (restoreAccel == "0") {
             runCatching { svc.exec("settings put system accelerometer_rotation 0") }
+        }
+
+        if (hadDpi) {
+            val fastDpi = runCatching {
+                if (restoreOrigDpi != null) {
+                    svc.setDensityFast(restoreOrigDpi)
+                } else {
+                    svc.clearDensityFast()
+                }
+            }.getOrNull()
+            if (fastDpi == null || !fastDpi.startsWith("OK:")) {
+                val cmd = if (restoreOrigDpi != null) "wm density $restoreOrigDpi" else "wm density reset"
+                runCatching { svc.exec(cmd) }
+            }
+            runtimePrefs.edit().putBoolean(KEY_DPI_OVERRIDE_ACTIVE, false).apply()
+        }
+    }
+
+    /**
+     * Manual 1-tap emergency reset: unconditionally clears display density override and unlocks rotation.
+     */
+    suspend fun emergencyResetDisplay(): Boolean {
+        if (!isReady()) return false
+        return mutex.withLock {
+            val restoreAccel = originalAccelerometerRotation ?: "1"
+            val fastRot = withContext(Dispatchers.IO) {
+                runCatching { shellService?.unlockRotationFast() }.getOrNull()
+            }
+            if (fastRot == null || !fastRot.startsWith("OK:")) {
+                exec(
+                    "wm fixed-to-user-rotation -d 0 default; " +
+                        "wm user-rotation -d 0 free; " +
+                        "settings put system accelerometer_rotation $restoreAccel"
+                )
+            }
+            val fastDpi = withContext(Dispatchers.IO) {
+                runCatching { shellService?.clearDensityFast() }.getOrNull()
+            }
+            if (fastDpi == null || !fastDpi.startsWith("OK:")) {
+                exec("wm density reset")
+            }
+            hasLockedFixedRotation = false
+            currentLockedRotation = null
+            hasAppliedDpiOverride = false
+            lastAppliedDpi = null
+            basePhysicalDpi = null
+            originalOverrideDpi = null
+            runtimePrefs.edit()
+                .putBoolean(KEY_DPI_OVERRIDE_ACTIVE, false)
+                .putInt(KEY_ORIGINAL_OVERRIDE_DPI, -1)
+                .apply()
+            true
         }
     }
 
@@ -556,14 +674,27 @@ class ShizukuEngine(private val context: Context) {
                 currentLockedRotation = null
             }
             if (hasAppliedDpiOverride) {
-                val dpiCmd = if (originalOverrideDpi != null) {
-                    "wm density $originalOverrideDpi"
-                } else {
-                    "wm density reset"
+                val origDpi = originalOverrideDpi
+                val fastDpi = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (origDpi != null) {
+                            shellService?.setDensityFast(origDpi)
+                        } else {
+                            shellService?.clearDensityFast()
+                        }
+                    }.getOrNull()
                 }
-                exec(dpiCmd)
+                if (fastDpi == null || !fastDpi.startsWith("OK:")) {
+                    val dpiCmd = if (origDpi != null) {
+                        "wm density $origDpi"
+                    } else {
+                        "wm density reset"
+                    }
+                    exec(dpiCmd)
+                }
                 hasAppliedDpiOverride = false
                 lastAppliedDpi = null
+                runtimePrefs.edit().putBoolean(KEY_DPI_OVERRIDE_ACTIVE, false).apply()
             }
         }
     }
@@ -701,6 +832,8 @@ class ShizukuEngine(private val context: Context) {
         return exec("am force-stop $packageName").isSuccess
     }
 
+    fun hasCustomDpiApplied(): Boolean = hasAppliedDpiOverride
+
     suspend fun applyDpiScale(scalePercent: Int): Pair<Int?, Int?> {
         if (scalePercent == 100) {
             if (hasAppliedDpiOverride) restoreDensity()
@@ -711,16 +844,28 @@ class ShizukuEngine(private val context: Context) {
 
         val clampedPercent = scalePercent.coerceIn(65, 115)
         val rawTarget = (base * clampedPercent / 100.0).roundToInt()
-        val targetDpi = ((rawTarget + 2) / 4 * 4).coerceIn(120, 640)
+        val targetDpi = ((rawTarget + 2) / 4 * 4).coerceIn(180, 640)
 
         return mutex.withLock {
             if (lastAppliedDpi == targetDpi && hasAppliedDpiOverride) {
                 return@withLock targetDpi to base
             }
-            val result = exec("wm density $targetDpi")
-            if (result.isSuccess) {
+            // Fast ~1ms direct IWindowManager binder path with safe `wm density` shell fallback
+            val fastRes = withContext(Dispatchers.IO) {
+                runCatching { shellService?.setDensityFast(targetDpi) }.getOrNull()
+            }
+            val succeeded = if (fastRes != null && fastRes.startsWith("OK:")) {
+                true
+            } else {
+                exec("wm density $targetDpi").isSuccess
+            }
+            if (succeeded) {
                 hasAppliedDpiOverride = true
                 lastAppliedDpi = targetDpi
+                runtimePrefs.edit()
+                    .putBoolean(KEY_DPI_OVERRIDE_ACTIVE, true)
+                    .putInt(KEY_ORIGINAL_OVERRIDE_DPI, originalOverrideDpi ?: -1)
+                    .apply()
                 targetDpi to base
             } else {
                 null to base
@@ -728,23 +873,37 @@ class ShizukuEngine(private val context: Context) {
         }
     }
 
-    suspend fun restoreDensity() {
-        if (!hasAppliedDpiOverride) return
+    suspend fun restoreDensity(): Boolean {
+        if (!hasAppliedDpiOverride) return false
         if (!isReady()) {
             hasAppliedDpiOverride = false
             lastAppliedDpi = null
-            return
+            return false
         }
-        mutex.withLock {
-            if (!hasAppliedDpiOverride) return@withLock
-            val cmd = if (originalOverrideDpi != null) {
-                "wm density $originalOverrideDpi"
-            } else {
-                "wm density reset"
+        return mutex.withLock {
+            if (!hasAppliedDpiOverride) return@withLock false
+            val origDpi = originalOverrideDpi
+            val fastRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (origDpi != null) {
+                        shellService?.setDensityFast(origDpi)
+                    } else {
+                        shellService?.clearDensityFast()
+                    }
+                }.getOrNull()
             }
-            exec(cmd)
+            if (fastRes == null || !fastRes.startsWith("OK:")) {
+                val cmd = if (origDpi != null) {
+                    "wm density $origDpi"
+                } else {
+                    "wm density reset"
+                }
+                exec(cmd)
+            }
             hasAppliedDpiOverride = false
             lastAppliedDpi = null
+            runtimePrefs.edit().putBoolean(KEY_DPI_OVERRIDE_ACTIVE, false).apply()
+            true
         }
     }
 

@@ -158,6 +158,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun emergencyResetDisplay(): Boolean {
+        return forceController.emergencyResetDisplay()
+    }
+
     suspend fun exportBackupToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = repository.exportBackupJson()

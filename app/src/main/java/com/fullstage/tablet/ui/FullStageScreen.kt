@@ -376,6 +376,16 @@ fun FullStageScreen(
                 showSettingsDialog = false
                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
             },
+            onResetDisplayNow = {
+                showSettingsDialog = false
+                scope.launch {
+                    val ok = viewModel.emergencyResetDisplay()
+                    snackbarHostState.showSnackbar(
+                        if (ok) "Display DPI and rotation restored to tablet defaults."
+                        else "Shizuku is not connected — unable to reset display."
+                    )
+                }
+            },
             onDismiss = { showSettingsDialog = false }
         )
     }
@@ -666,6 +676,7 @@ private fun FullStageSettingsDialog(
     onToggleDeveloperTools: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onResetDisplayNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -810,6 +821,13 @@ private fun FullStageSettingsDialog(
                 }
 
                 HorizontalDivider()
+
+                OutlinedButton(
+                    onClick = onResetDisplayNow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Reset Display DPI & Rotation Now")
+                }
 
                 Text(
                     text = "FullStage v${BuildConfig.VERSION_NAME} • Add both 'FullStage' and 'Rotate Now' tiles to Quick Settings for 1-tap control.",

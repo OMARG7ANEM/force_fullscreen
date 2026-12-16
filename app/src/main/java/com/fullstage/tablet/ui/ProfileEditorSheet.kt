@@ -56,6 +56,7 @@ fun ProfileEditorSheet(
     initialProfile: AppProfile,
     shizukuReady: Boolean,
     developerToolsEnabled: Boolean,
+    refreshRateLabel: String,
     onDismiss: () -> Unit,
     onSave: (AppProfile) -> Unit,
     onReset: () -> Unit,
@@ -132,7 +133,7 @@ fun ProfileEditorSheet(
                             showFloatingToggle = false
                         )
                     },
-                    label = { Text("Free Rotate (120Hz)") }
+                    label = { Text("Free Rotate ($refreshRateLabel)") }
                 )
                 AssistChip(
                     onClick = {
@@ -193,14 +194,14 @@ fun ProfileEditorSheet(
 
             ToggleRow(
                 title = "Lock Rotation While Open (Zero Overlay)",
-                subtitle = "Uses Shizuku to keep this app in your chosen orientation at 120Hz and auto-unlocks when you exit.",
+                subtitle = "Uses Shizuku to keep this app in your chosen orientation at $refreshRateLabel and auto-unlocks when you exit.",
                 checked = draft.lockLandscapeWhileOpen,
                 onCheckedChange = { draft = draft.copy(lockLandscapeWhileOpen = it) }
             )
 
             ToggleRow(
                 title = "Floating Quick-Toggle Pill",
-                subtitle = "Off by default for maximum 120Hz smoothness. Turn on for an in-app ↻ Rotate & Pause pill.",
+                subtitle = "Off by default for maximum $refreshRateLabel smoothness. Turn on for an in-app ↻ Rotate & Pause pill.",
                 checked = draft.showFloatingToggle,
                 onCheckedChange = { draft = draft.copy(showFloatingToggle = it) }
             )

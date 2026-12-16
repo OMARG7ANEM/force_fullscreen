@@ -2,9 +2,11 @@ package com.fullstage.tablet
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +23,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Allow FullStage's own UI to scroll at the tablet's full native refresh rate (e.g. 144Hz)
+        runCatching {
+            val dm = getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val maxHz = display?.supportedModes?.maxOfOrNull { it.refreshRate }
+            if (maxHz != null && maxHz > 60f) {
+                window.attributes = window.attributes.apply {
+                    preferredRefreshRate = maxHz
+                }
+            }
+        }
         val app = application as? FullStageApp
         val s = app?.repository?.settings?.value
         if (s != null && s.masterEnabled && s.persistentNotificationEnabled) {

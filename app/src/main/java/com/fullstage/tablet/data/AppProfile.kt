@@ -26,8 +26,8 @@ enum class FullscreenStrategy(
     val visibleInUi: Boolean = true
 ) {
     HYPEROS_NATIVE(
-        label = "HyperOS Native (120Hz)",
-        description = "Uses Xiaomi's native `miui_embedding_window` (`enable` + `set-fixedOri disable::true`) + Android 17 adaptive override. Zero overlays, full 120Hz smoothness."
+        label = "HyperOS Native",
+        description = "Uses Xiaomi's native `miui_embedding_window` (`enable` + `set-fixedOri disable::true`) + Android 17 adaptive override. Zero overlays, full native refresh rate smoothness."
     ),
     NATIVE_COMPAT(
         label = "Android 17 Compat Only",

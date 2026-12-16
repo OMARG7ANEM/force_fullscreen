@@ -163,6 +163,7 @@ fun FullStageScreen(
     }
 
     val enabledCount = remember(profiles) { profiles.values.count { it.enabled } }
+    val refreshRateLabel = remember(viewModel.displayRefreshRateHz) { "${viewModel.displayRefreshRateHz}Hz" }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -174,7 +175,7 @@ fun FullStageScreen(
                         Text(
                             text = if (settings.masterEnabled) {
                                 "$enabledCount app(s) forced • " +
-                                    if (shizukuStatus == ShizukuStatus.READY) "Shizuku 120Hz" else "Overlay Mode"
+                                    if (shizukuStatus == ShizukuStatus.READY) "Shizuku $refreshRateLabel" else "Overlay Mode"
                             } else {
                                 "Paused globally"
                             },
@@ -215,6 +216,7 @@ fun FullStageScreen(
                 EngineStatusCard(
                     shizukuStatus = shizukuStatus,
                     permissions = permissions,
+                    refreshRateLabel = refreshRateLabel,
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
                     onShowShizukuGuide = { showShizukuGuide = true },
                     onOpenOverlaySettings = onOpenOverlaySettings,
@@ -305,6 +307,7 @@ fun FullStageScreen(
                     AppRowCard(
                         appInfo = appInfo,
                         profile = profile,
+                        refreshRateLabel = refreshRateLabel,
                         getCachedIcon = { viewModel.getCachedIcon(it) },
                         loadIconAsync = { viewModel.loadIconAsync(it) },
                         onToggle = { enabled ->
@@ -329,6 +332,7 @@ fun FullStageScreen(
             initialProfile = initial,
             shizukuReady = shizukuStatus == ShizukuStatus.READY,
             developerToolsEnabled = settings.developerToolsEnabled,
+            refreshRateLabel = refreshRateLabel,
             onDismiss = { editingApp = null },
             onSave = { updated ->
                 viewModel.saveProfile(updated)
@@ -389,6 +393,7 @@ fun FullStageScreen(
 
     if (showShizukuGuide) {
         ShizukuGuideDialog(
+            refreshRateLabel = refreshRateLabel,
             onDismiss = { showShizukuGuide = false },
             onRetryConnect = {
                 viewModel.requestShizukuPermission()
@@ -406,6 +411,7 @@ fun FullStageScreen(
 private fun EngineStatusCard(
     shizukuStatus: ShizukuStatus,
     permissions: PermissionState,
+    refreshRateLabel: String,
     onRequestShizuku: () -> Unit,
     onShowShizukuGuide: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
@@ -454,7 +460,7 @@ private fun EngineStatusCard(
                     )
                     Text(
                         text = if (allReady) {
-                            "All Systems Ready • Shizuku 120Hz"
+                            "All Systems Ready • Shizuku $refreshRateLabel"
                         } else {
                             "Setup Required — Engine & Permissions"
                         },
@@ -552,7 +558,7 @@ private fun EngineStatusCard(
 
                     if (!allReady) {
                         Text(
-                            text = "Grant Shizuku, App Monitor, Overlay, and Protect Background for smooth 120Hz fullscreen even after clearing Recent Apps.",
+                            text = "Grant Shizuku, App Monitor, Overlay, and Protect Background for smooth $refreshRateLabel fullscreen even after clearing Recent Apps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -567,6 +573,7 @@ private fun EngineStatusCard(
 private fun AppRowCard(
     appInfo: InstalledApp,
     profile: AppProfile?,
+    refreshRateLabel: String,
     getCachedIcon: (String) -> Bitmap?,
     loadIconAsync: suspend (String) -> Bitmap?,
     onToggle: (Boolean) -> Unit,
@@ -631,7 +638,7 @@ private fun AppRowCard(
                 )
                 Text(
                     text = if (isEnabled && profile != null) {
-                        "${profile.orientationMode.label} • 120Hz"
+                        "${profile.orientationMode.label} • $refreshRateLabel"
                     } else {
                         appInfo.packageName
                     },
@@ -826,6 +833,7 @@ private fun FullStageSettingsDialog(
 
 @Composable
 private fun ShizukuGuideDialog(
+    refreshRateLabel: String,
     onDismiss: () -> Unit,
     onRetryConnect: () -> Unit,
     onOpenShizuku: () -> Unit
@@ -836,7 +844,7 @@ private fun ShizukuGuideDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Shizuku unlocks native HyperOS fullscreen (`miui_embedding_window`) and 4-way zero-overlay 120Hz rotation."
+                    "Shizuku unlocks native HyperOS fullscreen (`miui_embedding_window`) and 4-way zero-overlay $refreshRateLabel rotation."
                 )
                 Text("1. Open Shizuku and make sure it says 'Shizuku is running'.")
                 Text("2. Tap 'Retry / Authorize' below to grant FullStage permission.")

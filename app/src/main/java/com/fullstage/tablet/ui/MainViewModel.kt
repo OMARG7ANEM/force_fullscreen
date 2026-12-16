@@ -7,10 +7,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.LruCache
+import android.view.Display
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullstage.tablet.FullStageApp
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Lightweight app metadata without eagerly decoded bitmaps.
@@ -60,6 +63,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recentPackages = repository.recentPackages
     val shizukuStatus = shizukuEngine.status
     val activeSession = forceController.session
+
+    // Detect the tablet's real peak panel refresh rate (e.g. 144Hz on Xiaomi Pad, 120Hz, 90Hz, etc.)
+    val displayRefreshRateHz: Int = detectMaxRefreshRateHz()
 
     // Bounded lazy icon cache (max 96 icons at 72x72px ≈ <2MB RAM total)
     private val iconCache = LruCache<String, Bitmap>(96)
@@ -263,6 +269,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _installedApps.value = loaded
             _isLoadingApps.value = false
         }
+    }
+
+    private fun detectMaxRefreshRateHz(): Int {
+        return runCatching {
+            val dm = app.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val maxRate = display?.supportedModes?.maxOfOrNull { it.refreshRate }
+                ?: display?.refreshRate
+                ?: 120f
+            maxRate.roundToInt().coerceAtLeast(60)
+        }.getOrDefault(120)
     }
 
     private fun drawableToSmallBitmap(drawable: Drawable): Bitmap {

@@ -1,8 +1,10 @@
 package com.fullstage.tablet.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
@@ -19,6 +21,14 @@ class AppMonitorAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var lastObservedAppPackage: String? = null
+            private set
+
+        @Volatile
+        var lastObservedAppTimeMs: Long = 0L
             private set
 
         private val IGNORED_PACKAGES = setOf(
@@ -48,12 +58,20 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         )
 
         fun isEnabledInSettings(context: Context): Boolean {
-            val expected = "${context.packageName}/${AppMonitorAccessibilityService::class.java.name}"
+            if (isRunning) return true
+            val target = ComponentName(context.applicationContext, AppMonitorAccessibilityService::class.java)
             val enabled = Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ) ?: return false
-            return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+            return enabled.split(':').any { token ->
+                val trimmed = token.trim()
+                if (trimmed.isEmpty()) return@any false
+                val parsed = ComponentName.unflattenFromString(trimmed)
+                parsed == target ||
+                    trimmed.equals(target.flattenToString(), ignoreCase = true) ||
+                    trimmed.equals(target.flattenToShortString(), ignoreCase = true)
+            }
         }
     }
 
@@ -67,6 +85,11 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         if (app != null) {
             app.shizukuEngine.refreshStatus()
             val s = app.repository.settings.value
+            if (s.masterEnabled && s.autoRecoverAccessibility &&
+                AccessibilityKeeper.hasWriteSecureSettings(this)
+            ) {
+                AccessibilityKeeper.scheduleWatchdog(this)
+            }
             if (s.masterEnabled && s.persistentNotificationEnabled) {
                 FullStageKeepAliveService.start(this)
             } else {
@@ -83,6 +106,9 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         if (pkg.isBlank()) return
         if (pkg in IGNORED_PACKAGES) return
         if (pkg in cachedImePackages) return
+
+        lastObservedAppPackage = pkg
+        lastObservedAppTimeMs = SystemClock.elapsedRealtime()
 
         val app = application as? FullStageApp ?: return
 
@@ -101,14 +127,30 @@ class AppMonitorAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isRunning = false
-        (application as? FullStageApp)?.forceController?.restoreNormalStateSync()
+        val app = application as? FullStageApp
+        app?.forceController?.restoreNormalStateSync()
+        maybeScheduleRecoveryIfKilledUnexpectedly(app)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isRunning = false
-        (application as? FullStageApp)?.forceController?.restoreNormalStateSync()
+        val app = application as? FullStageApp
+        app?.forceController?.restoreNormalStateSync()
+        maybeScheduleRecoveryIfKilledUnexpectedly(app)
         super.onDestroy()
+    }
+
+    private fun maybeScheduleRecoveryIfKilledUnexpectedly(app: FullStageApp?) {
+        val settings = app?.repository?.settings?.value ?: return
+        if (!settings.masterEnabled || !settings.autoRecoverAccessibility) return
+        if (!AccessibilityKeeper.hasWriteSecureSettings(this)) return
+
+        val recentlyInSettings = lastObservedAppPackage == "com.android.settings" &&
+            (SystemClock.elapsedRealtime() - lastObservedAppTimeMs) < 4000L
+        if (!recentlyInSettings) {
+            AccessibilityKeeper.scheduleOneShotRecovery(this, delaySeconds = 2L)
+        }
     }
 
     private fun refreshImePackages() {

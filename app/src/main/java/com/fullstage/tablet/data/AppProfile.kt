@@ -98,6 +98,8 @@ data class GlobalSettings(
     val floatingBubbleEnabled: Boolean = true,
     val instantLaunchEnabled: Boolean = true,
     val persistentNotificationEnabled: Boolean = false,
+    val autoRecoverAccessibility: Boolean = true,
+    val hideFromRecents: Boolean = false,
     val developerToolsEnabled: Boolean = false
 )
 

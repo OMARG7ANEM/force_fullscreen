@@ -94,6 +94,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
 
     // Shizuku (privileged no-root API via Wireless Debugging)
     implementation("dev.rikka.shizuku:api:13.1.5")

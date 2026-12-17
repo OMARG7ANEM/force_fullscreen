@@ -1,5 +1,6 @@
 package com.fullstage.tablet.engine
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -81,6 +82,11 @@ class ShizukuEngine(private val context: Context) {
     private var hasRunStartupCleanup: Boolean = false
     @Volatile
     var isSessionActiveProvider: () -> Boolean = { false }
+    @Volatile
+    var onShizukuConnectedCallback: (() -> Unit)? = null
+    @Volatile
+    var lastSecureGrantError: String? = null
+        private set
 
     @Volatile
     private var lastExecutionLog: String = "(no Save & Test run yet)"
@@ -139,8 +145,11 @@ class ShizukuEngine(private val context: Context) {
                                 "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
                                 "am set-standby-bucket $pkg active 2>/dev/null; " +
                                 "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
-                                "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null"
+                                "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null; " +
+                                "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null; " +
+                                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null"
                         )
+                        onShizukuConnectedCallback?.invoke()
                     }
                 }.start()
             }
@@ -740,4 +749,62 @@ class ShizukuEngine(private val context: Context) {
         if (!isReady()) return false
         return exec("am force-stop $packageName").isSuccess
     }
+
+    /**
+     * Grants WRITE_SECURE_SETTINGS to FullStage using Shizuku (no PC needed if
+     * Developer Options -> USB debugging (Security settings) is enabled on Xiaomi HyperOS).
+     */
+    suspend fun grantWriteSecureSettings(): Boolean = withContext(Dispatchers.IO) {
+        val pkg = context.packageName
+        if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            lastSecureGrantError = null
+            return@withContext true
+        }
+        if (!isReady()) {
+            lastSecureGrantError = "Shizuku is not connected."
+            return@withContext false
+        }
+        val grantRes = exec(
+            "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true; " +
+                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>&1"
+        )
+        val grantedNow = context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (grantedNow) {
+            lastSecureGrantError = null
+            true
+        } else {
+            val rawMsg = grantRes.fold(
+                onSuccess = { it.trim() },
+                onFailure = { it.message?.trim().orEmpty() }
+            )
+            lastSecureGrantError = if (
+                rawMsg.contains("SecurityException", ignoreCase = true) ||
+                rawMsg.contains("not allowed", ignoreCase = true) ||
+                rawMsg.contains("permission", ignoreCase = true)
+            ) {
+                "HyperOS blocked Shizuku from granting WRITE_SECURE_SETTINGS. Enable 'USB debugging (Security settings)' in Developer Options and retry, OR run the 1-line ADB command from a computer."
+            } else {
+                rawMsg.ifBlank { "Unable to grant WRITE_SECURE_SETTINGS via Shizuku." }
+            }
+            false
+        }
+    }
+
+    /**
+     * Shizuku fallback: writes `enabled_accessibility_services` + `accessibility_enabled` as shell UID 2000
+     * if WRITE_SECURE_SETTINGS has not been granted to FullStage yet.
+     */
+    suspend fun putSecureAccessibilityServices(serializedServices: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!isReady()) return@withContext false
+            if (!Regex("^[a-zA-Z0-9._/:]*$").matches(serializedServices)) return@withContext false
+            val res = exec(
+                "settings put secure enabled_accessibility_services '$serializedServices' && " +
+                    "settings put secure accessibility_enabled 1"
+            )
+            res.isSuccess
+        }
 }

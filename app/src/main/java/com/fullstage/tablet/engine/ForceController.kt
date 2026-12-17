@@ -17,6 +17,7 @@ import com.fullstage.tablet.data.FullscreenStrategy
 import com.fullstage.tablet.data.OrientationMode
 import com.fullstage.tablet.data.ProfileRepository
 import com.fullstage.tablet.data.ShizukuStatus
+import com.fullstage.tablet.service.AccessibilityKeeper
 import com.fullstage.tablet.service.FullStageKeepAliveService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -559,6 +560,7 @@ class ForceController(
 
             if (!enabled) {
                 pendingTransitionJob?.cancel()
+                AccessibilityKeeper.cancelWatchdog(context)
                 FullStageKeepAliveService.stop(context)
                 activeForcedPackage = null
                 manualRotationPackage = null
@@ -566,7 +568,12 @@ class ForceController(
                 appliedHyperOsThisBoot.clear()
                 restoreNormalState(forceUnlock = true)
             } else {
-                if (repository.settings.value.persistentNotificationEnabled) {
+                val sNow = repository.settings.value
+                if (sNow.autoRecoverAccessibility && AccessibilityKeeper.hasWriteSecureSettings(context)) {
+                    AccessibilityKeeper.scheduleWatchdog(context)
+                    AccessibilityKeeper.ensureEnabled(context)
+                }
+                if (sNow.persistentNotificationEnabled) {
                     FullStageKeepAliveService.start(context)
                     FullStageKeepAliveService.refreshNotification(context)
                 } else {

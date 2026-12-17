@@ -11,6 +11,13 @@
 -keep class com.fullstage.tablet.FullStageApp { *; }
 -keep class com.fullstage.tablet.service.** { *; }
 
+# Keep WorkManager Workers intact under R8 minification
+-keep class * extends androidx.work.CoroutineWorker { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep public class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
 # Keep ALL kotlinx.serialization data models, enums (names must stay intact for JSON & DataStore), and serializers
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt

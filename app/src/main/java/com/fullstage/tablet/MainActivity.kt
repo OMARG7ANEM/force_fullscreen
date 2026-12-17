@@ -1,6 +1,8 @@
 package com.fullstage.tablet
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.net.Uri
@@ -11,10 +13,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import com.fullstage.tablet.service.AccessibilityKeeper
 import com.fullstage.tablet.service.FullStageKeepAliveService
 import com.fullstage.tablet.ui.FullStageScreen
 import com.fullstage.tablet.ui.MainViewModel
 import com.fullstage.tablet.ui.theme.FullStageTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -57,11 +63,36 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSystemState()
         viewModel.forceController.onReturnedToFullStage()
-        val s = (application as? FullStageApp)?.repository?.settings?.value
-        if (s != null && s.masterEnabled && s.persistentNotificationEnabled) {
-            FullStageKeepAliveService.start(this)
-        } else {
-            FullStageKeepAliveService.stop(this)
+
+        val app = application as? FullStageApp
+        lifecycleScope.launch {
+            viewModel.repository.isLoaded.first { it }
+            val s = viewModel.repository.settings.value
+
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            runCatching {
+                am?.appTasks?.forEach { it.setExcludeFromRecents(s.hideFromRecents) }
+            }
+
+            if (s.masterEnabled && s.persistentNotificationEnabled) {
+                FullStageKeepAliveService.start(this@MainActivity)
+            } else {
+                FullStageKeepAliveService.stop(this@MainActivity)
+            }
+
+            if (s.masterEnabled && s.autoRecoverAccessibility) {
+                if (AccessibilityKeeper.hasWriteSecureSettings(this@MainActivity)) {
+                    AccessibilityKeeper.scheduleWatchdog(applicationContext)
+                }
+                if (AccessibilityKeeper.hasWriteSecureSettings(this@MainActivity) ||
+                    (app?.shizukuEngine?.isReady() == true)
+                ) {
+                    val recovered = AccessibilityKeeper.ensureEnabled(applicationContext)
+                    if (recovered) {
+                        viewModel.refreshSystemState()
+                    }
+                }
+            }
         }
     }
 

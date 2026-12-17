@@ -10,6 +10,12 @@ import com.fullstage.tablet.data.ProfileRepository
 import com.fullstage.tablet.engine.ForceController
 import com.fullstage.tablet.engine.OverlayEngine
 import com.fullstage.tablet.engine.ShizukuEngine
+import com.fullstage.tablet.service.AccessibilityKeeper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class FullStageApp : Application() {
 
@@ -24,6 +30,8 @@ class FullStageApp : Application() {
 
     lateinit var forceController: ForceController
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -44,6 +52,39 @@ class FullStageApp : Application() {
             shizukuEngine = shizukuEngine,
             overlayEngine = overlayEngine
         )
+
+        AccessibilityKeeper.registerSettingsObserver(this)
+
+        shizukuEngine.onShizukuConnectedCallback = {
+            appScope.launch {
+                repository.isLoaded.first { it }
+                val s = repository.settings.value
+                if (s.masterEnabled && s.autoRecoverAccessibility) {
+                    if (AccessibilityKeeper.hasWriteSecureSettings(this@FullStageApp)) {
+                        AccessibilityKeeper.scheduleWatchdog(this@FullStageApp)
+                    }
+                    AccessibilityKeeper.ensureEnabled(this@FullStageApp, forceRebindIfStale = true)
+                }
+            }
+        }
+
+        if (AccessibilityKeeper.hasWriteSecureSettings(this)) {
+            AccessibilityKeeper.scheduleWatchdog(this)
+        }
+
+        appScope.launch {
+            repository.isLoaded.first { it }
+            val s = repository.settings.value
+            if (s.masterEnabled && s.autoRecoverAccessibility &&
+                AccessibilityKeeper.hasWriteSecureSettings(this@FullStageApp)
+            ) {
+                AccessibilityKeeper.scheduleWatchdog(this@FullStageApp)
+                AccessibilityKeeper.ensureEnabled(this@FullStageApp, forceRebindIfStale = false)
+            } else if (!s.autoRecoverAccessibility) {
+                AccessibilityKeeper.cancelWatchdog(this@FullStageApp)
+            }
+        }
+
         runCatching {
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -57,6 +98,7 @@ class FullStageApp : Application() {
 
     override fun onTerminate() {
         runCatching { unregisterReceiver(screenOffReceiver) }
+        AccessibilityKeeper.unregisterSettingsObserver(this)
         forceController.restoreNormalStateSync()
         shizukuEngine.release()
         super.onTerminate()

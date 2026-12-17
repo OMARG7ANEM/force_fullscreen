@@ -18,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import com.fullstage.tablet.FullStageApp
 import com.fullstage.tablet.data.AppProfile
 import com.fullstage.tablet.data.OrientationMode
+import com.fullstage.tablet.service.AccessibilityKeeper
 import com.fullstage.tablet.service.AppMonitorAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +40,8 @@ data class InstalledApp(
 data class PermissionState(
     val overlayGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
-    val batteryUnrestricted: Boolean = false
+    val batteryUnrestricted: Boolean = false,
+    val writeSecureSettingsGranted: Boolean = false
 ) {
     val allCoreReady: Boolean
         get() = overlayGranted && accessibilityEnabled && batteryUnrestricted
@@ -112,7 +114,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _permissions.value = PermissionState(
             overlayGranted = Settings.canDrawOverlays(app),
             accessibilityEnabled = AppMonitorAccessibilityService.isEnabledInSettings(app),
-            batteryUnrestricted = batteryOk
+            batteryUnrestricted = batteryOk,
+            writeSecureSettingsGranted = AccessibilityKeeper.hasWriteSecureSettings(app)
         )
     }
 
@@ -150,6 +153,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateSettings { it.copy(instantLaunchEnabled = enabled) }
             forceController.onInstantLaunchSettingChanged(enabled)
         }
+    }
+
+    fun setAutoRecoverAccessibility(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(autoRecoverAccessibility = enabled) }
+            if (enabled && AccessibilityKeeper.hasWriteSecureSettings(app)) {
+                AccessibilityKeeper.scheduleWatchdog(app)
+                AccessibilityKeeper.ensureEnabled(app)
+                refreshSystemState()
+            } else {
+                AccessibilityKeeper.cancelWatchdog(app)
+            }
+        }
+    }
+
+    fun setHideFromRecents(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(hideFromRecents = enabled) }
+        }
+    }
+
+    suspend fun grantWriteSecureSettingsViaShizuku(): Boolean {
+        val ok = shizukuEngine.grantWriteSecureSettings()
+        refreshSystemState()
+        return ok
     }
 
     fun setDefaultOrientationMode(mode: OrientationMode) {

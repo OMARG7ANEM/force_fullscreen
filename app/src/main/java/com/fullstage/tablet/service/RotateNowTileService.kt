@@ -4,6 +4,11 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.fullstage.tablet.FullStageApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Second Quick Settings Tile: flips the current screen cleanly between Landscape and Portrait
@@ -11,9 +16,27 @@ import com.fullstage.tablet.FullStageApp
  */
 class RotateNowTileService : TileService() {
 
+    private var tileScope: CoroutineScope? = null
+
     override fun onStartListening() {
         super.onStartListening()
+        tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val app = application as? FullStageApp
+        if (app != null && !AppMonitorAccessibilityService.isRunning) {
+            val s = app.repository.settings.value
+            if (s.masterEnabled && s.autoRecoverAccessibility) {
+                tileScope?.launch {
+                    AccessibilityKeeper.ensureEnabled(applicationContext, forceRebindIfStale = true)
+                }
+            }
+        }
         syncTile()
+    }
+
+    override fun onStopListening() {
+        super.onStopListening()
+        tileScope?.cancel()
+        tileScope = null
     }
 
     override fun onClick() {

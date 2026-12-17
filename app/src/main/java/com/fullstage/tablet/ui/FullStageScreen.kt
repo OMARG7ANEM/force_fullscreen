@@ -1,5 +1,8 @@
 package com.fullstage.tablet.ui
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,8 +104,18 @@ fun FullStageScreen(
     var editingApp by remember { mutableStateOf<InstalledApp?>(null) }
     var showShizukuGuide by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showAutoRecoverSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    LaunchedEffect(settings.hideFromRecents) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        runCatching {
+            am?.appTasks?.forEach { it.setExcludeFromRecents(settings.hideFromRecents) }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -216,12 +230,14 @@ fun FullStageScreen(
                 EngineStatusCard(
                     shizukuStatus = shizukuStatus,
                     permissions = permissions,
+                    autoRecoverEnabled = settings.autoRecoverAccessibility,
                     refreshRateLabel = refreshRateLabel,
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
                     onShowShizukuGuide = { showShizukuGuide = true },
                     onOpenOverlaySettings = onOpenOverlaySettings,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+                    onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
+                    onOpenAutoRecoverSetup = { showAutoRecoverSheet = true }
                 )
             }
 
@@ -365,9 +381,23 @@ fun FullStageScreen(
         FullStageSettingsDialog(
             settings = settings,
             profileCount = profiles.size,
+            writeSecureSettingsGranted = permissions.writeSecureSettingsGranted,
             onDefaultOrientationChange = { viewModel.setDefaultOrientationMode(it) },
             onToggleInstantLaunch = { viewModel.setInstantLaunchEnabled(it) },
             onTogglePersistentNotification = { viewModel.setPersistentNotificationEnabled(it) },
+            onToggleAutoRecover = { enabled ->
+                if (enabled && !permissions.writeSecureSettingsGranted) {
+                    showSettingsDialog = false
+                    showAutoRecoverSheet = true
+                } else {
+                    viewModel.setAutoRecoverAccessibility(enabled)
+                }
+            },
+            onOpenAutoRecoverSetup = {
+                showSettingsDialog = false
+                showAutoRecoverSheet = true
+            },
+            onToggleHideFromRecents = { viewModel.setHideFromRecents(it) },
             onToggleDeveloperTools = { viewModel.setDeveloperToolsEnabled(it) },
             onExportBackup = {
                 showSettingsDialog = false
@@ -391,6 +421,24 @@ fun FullStageScreen(
         )
     }
 
+    if (showAutoRecoverSheet) {
+        AutoRecoverSetupSheet(
+            isShizukuReady = shizukuStatus == ShizukuStatus.READY,
+            writeSecureSettingsGranted = permissions.writeSecureSettingsGranted,
+            lastGrantErrorProvider = { viewModel.shizukuEngine.lastSecureGrantError },
+            onGrantViaShizuku = { viewModel.grantWriteSecureSettingsViaShizuku() },
+            onDismiss = { showAutoRecoverSheet = false },
+            onVerified = {
+                viewModel.refreshSystemState()
+                viewModel.setAutoRecoverAccessibility(true)
+                showAutoRecoverSheet = false
+                scope.launch {
+                    snackbarHostState.showSnackbar("Auto-Recover App Monitor enabled.")
+                }
+            }
+        )
+    }
+
     if (showShizukuGuide) {
         ShizukuGuideDialog(
             refreshRateLabel = refreshRateLabel,
@@ -411,12 +459,14 @@ fun FullStageScreen(
 private fun EngineStatusCard(
     shizukuStatus: ShizukuStatus,
     permissions: PermissionState,
+    autoRecoverEnabled: Boolean,
     refreshRateLabel: String,
     onRequestShizuku: () -> Unit,
     onShowShizukuGuide: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onRequestIgnoreBatteryOptimizations: () -> Unit
+    onRequestIgnoreBatteryOptimizations: () -> Unit,
+    onOpenAutoRecoverSetup: () -> Unit
 ) {
     val allReady = shizukuStatus == ShizukuStatus.READY && permissions.allCoreReady
     var userExpanded by remember { mutableStateOf(false) }
@@ -554,6 +604,23 @@ private fun EngineStatusCard(
                                 )
                             }
                         )
+
+                        val autoRecoverActive = permissions.writeSecureSettingsGranted && autoRecoverEnabled
+                        AssistChip(
+                            onClick = onOpenAutoRecoverSetup,
+                            label = {
+                                Text(
+                                    if (autoRecoverActive) "Auto-Recover: Active" else "Auto-Recover: Setup"
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (autoRecoverActive) Icons.Default.CheckCircle else Icons.Default.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
                     }
 
                     if (!allReady) {
@@ -672,9 +739,13 @@ private fun AppRowCard(
 private fun FullStageSettingsDialog(
     settings: GlobalSettings,
     profileCount: Int,
+    writeSecureSettingsGranted: Boolean,
     onDefaultOrientationChange: (OrientationMode) -> Unit,
     onToggleInstantLaunch: (Boolean) -> Unit,
     onTogglePersistentNotification: (Boolean) -> Unit,
+    onToggleAutoRecover: (Boolean) -> Unit,
+    onOpenAutoRecoverSetup: () -> Unit,
+    onToggleHideFromRecents: (Boolean) -> Unit,
     onToggleDeveloperTools: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -781,6 +852,58 @@ private fun FullStageSettingsDialog(
                     Switch(
                         checked = settings.persistentNotificationEnabled,
                         onCheckedChange = onTogglePersistentNotification
+                    )
+                }
+
+                // Auto-Recover App Monitor (WRITE_SECURE_SETTINGS)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAutoRecoverSetup() },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Auto-Recover App Monitor",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = if (writeSecureSettingsGranted) {
+                                "Permission granted. Automatically re-enables Accessibility if HyperOS kills it."
+                            } else {
+                                "Tap to grant WRITE_SECURE_SETTINGS via Shizuku or ADB so HyperOS can't keep it off."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoRecoverAccessibility && writeSecureSettingsGranted,
+                        onCheckedChange = onToggleAutoRecover
+                    )
+                }
+
+                // Hide from Recents
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Hide from Recents",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Prevents swiping FullStage away in Recent Apps from stopping it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.hideFromRecents,
+                        onCheckedChange = onToggleHideFromRecents
                     )
                 }
 

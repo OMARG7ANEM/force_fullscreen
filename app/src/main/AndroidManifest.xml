@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Auto-recover App Monitor Accessibility if Xiaomi HyperOS kills it (granted via Shizuku/ADB) -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- Ensures FullStage appears in Shizuku's Authorized Applications list -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
